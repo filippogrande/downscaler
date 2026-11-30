@@ -2,17 +2,17 @@
 
 Un incidente produce UNA cartella `incidents/<data_ora>/` (data dell'inizio):
 
-  <container>.log   log del container dall'inizio dell'incidente alla fine:
-                    la coda degli ultimi `pre_incident_min` minuti precedenti
-                    (o le ultime `pre_incident_lines` righe, se in quella
-                    finestra il container non ha scritto nulla) piu' tutte le
-                    righe prodotte fino alla chiusura dell'incidente
-  metrics.json      iowait/load all'inizio e alla fine
+  <container>.log   log del container CON TIMESTAMP, dall'inizio dell'incidente
+                    alla fine: la coda degli ultimi `pre_incident_min` minuti
+                    precedenti (o le ultime `pre_incident_lines` righe, se in
+                    quella finestra il container non ha scritto nulla) piu' le
+                    righe prodotte fino alla chiusura
+  metrics.json      lista dei campioni (inizio e fine) di iowait/load
   summary.txt       riepilogo leggibile
 
 La cattura parte con l'allarme (`collect_incident_snapshot(..., "start")`),
 continua a ogni giro del loop (`capture_incident_logs`) appendendo solo le righe
-nuove, e si ferma alla chiusura (`collect_incident_snapshot(..., "end")`).
+nuove, e si ferma alla chiusura.
 
 Perche' solo la finestra dell'incidente e non tutto lo storico: un servizio in
 loop di errori riempirebbe il disco. La finestra e' pero' piu' larga
@@ -20,6 +20,10 @@ dell'incidente, perche' la causa sta quasi sempre nei minuti subito prima.
 La cattura durante l'incidente funziona perche' i servizi si fermano con
 `docker compose stop` (non `down`): il container e il suo log non vengono
 distrutti.
+
+Una cattura fallita (docker che non risponde, container sparito) lascia nel file
+la riga `[cattura fallita: ...]`: quel tratto non viene riletto al giro dopo, ma
+il buco e' dichiarato nel file invece di passare in silenzio.
 """
 
 from __future__ import annotations
@@ -63,8 +67,12 @@ def incident_dir(config: dict, start: datetime) -> Path:
 
 
 def _containers(services: list[dict]) -> list[str]:
-    """Nomi di tutti i container dei servizi gestiti, senza duplicati."""
-    return sorted({name for service in services for name in service["service_names"]})
+    """Container dei servizi gestiti, senza duplicati e senza gli one-shot.
+
+    Gli one-shot (`one_shot: true`) sono batch da cron: non hanno un container
+    residente, quindi `docker logs` risponderebbe sempre "No such container".
+    """
+    return sorted({name for service in services if not service.get("one_shot") for name in service["service_names"]})
 
 
 def _ensure_dir(directory: Path) -> bool:
@@ -99,9 +107,13 @@ def _docker_logs(
     since: datetime | None = None,
     until: datetime | None = None,
     tail: int | None = None,
-) -> str:
-    """Output di `docker logs`, o una riga di errore esplicita (mai silenzio)."""
-    cmd = ["docker", "logs"]
+) -> tuple[str, bool]:
+    """Output di `docker logs` con timestamp; `(testo, riuscita)`.
+
+    `errors="replace"` perche' un byte non UTF-8 in un log non deve far
+    esplodere il giro: il carattere diventa un segnaposto e la riga si legge.
+    """
+    cmd = ["docker", "logs", "--timestamps"]
     if since is not None:
         cmd += ["--since", since.isoformat()]
     if until is not None:
@@ -110,12 +122,19 @@ def _docker_logs(
         cmd += ["--tail", str(tail)]
     cmd.append(container)
     try:
-        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=DOCKER_TIMEOUT_SEC)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        return f"[cattura fallita: {e}]\n"
+        result = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=DOCKER_TIMEOUT_SEC,
+        )
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        return f"[cattura fallita: {e}]\n", False
     if result.returncode != 0:
-        return f"[cattura fallita: {result.stderr.strip()}]\n"
-    return result.stdout
+        return f"[cattura fallita: {result.stderr.strip()}]\n", False
+    return result.stdout, True
 
 
 def _capture_initial(config: dict, services: list[dict], directory: Path, now: datetime) -> None:
@@ -125,11 +144,11 @@ def _capture_initial(config: dict, services: list[dict], directory: Path, now: d
     lines = incidents_config.get("pre_incident_lines", 10)
     window_start = now - timedelta(minutes=minutes)
     for container in _containers(services):
-        text = _docker_logs(container, since=window_start, until=now)
-        if not text.strip() or text.startswith("[cattura fallita"):
+        text, riuscita = _docker_logs(container, since=window_start, until=now)
+        if not riuscita or not text.strip():
             # Nessuna riga nella finestra (container silenzioso): meglio la coda
             # del log, che almeno mostra l'ultimo stato noto.
-            text = _docker_logs(container, tail=lines)
+            text, _ = _docker_logs(container, tail=lines)
         _write(directory / f"{container}.log", text)
 
 
@@ -139,20 +158,34 @@ def capture_incident_logs(
     state: dict,
     now: datetime,
     directory: Path | None = None,
+    advance: bool = True,
 ) -> None:
-    """Appende ai file dell'incidente solo le righe nuove da dopo l'ultima cattura."""
-    if not state.get("incident_start") or config_mod.DRY_RUN:
+    """Appende ai file dell'incidente solo le righe nuove da dopo l'ultima cattura.
+
+    `log_max_lines` limita le righe prese per container in un singolo giro: un
+    servizio in loop di errori non deve far crescere il file senza controllo.
+    """
+    incidents_config = config.get("incidents", {})
+    if not incidents_config.get("enabled", True) or config_mod.DRY_RUN:
+        return
+    if not state.get("incident_start"):
         return
     target = directory or incident_dir(config, _parse_iso(state.get("incident_start"), now))
     if not target.is_dir():
         log.error(f"Cattura log: cartella {target} assente, salto il giro")
         return
+    max_lines = incidents_config.get("log_max_lines", 2000)
     since = _parse_iso(state.get("log_capture_since") or state.get("incident_start"), now)
     for container in _containers(services):
-        text = _docker_logs(container, since=since, until=now)
+        text, riuscita = _docker_logs(container, since=since, until=now, tail=max_lines)
         if text.strip():
             _append(target / f"{container}.log", text)
-    state["log_capture_since"] = now.isoformat()
+        if riuscita and text.count("\n") >= max_lines:
+            log.warning(f"Cattura {container}: troncata a {max_lines} righe in questo giro")
+        if not riuscita:
+            log.error(f"Cattura {container}: fallita, il file dice da quando manca")
+    if advance:
+        state["log_capture_since"] = now.isoformat()
 
 
 def _write_summary(
@@ -178,17 +211,33 @@ def _write_summary(
     _write(directory / "summary.txt", "\n".join(lines) + "\n")
 
 
+def _read_samples(path: Path) -> list:
+    """Campioni gia' scritti in `metrics.json`, o lista vuota se il file manca."""
+    if not path.exists():
+        return []
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        log.error(f"metrics.json illeggibile ({path}): {e} - lo riscrivo da zero")
+        return []
+    return loaded if isinstance(loaded, list) else [loaded]
+
+
 def _write_metrics(directory: Path, metrics: tuple, state: dict, now: datetime, phase: str) -> None:
-    """Salva il JSON con le metriche al momento dell'incidente."""
+    """Aggiunge un campione a `metrics.json` (inizio e fine restano entrambi)."""
     iowait_val, load_val = metrics
-    payload = {
-        "timestamp": now.isoformat(),
-        "phase": phase,
-        "iowait": iowait_val,
-        "load": load_val,
-        "stopped_services": list(state.get("incident_services", [])),
-    }
-    _write(directory / "metrics.json", json.dumps(payload, indent=2))
+    path = directory / "metrics.json"
+    samples = _read_samples(path)
+    samples.append(
+        {
+            "timestamp": now.isoformat(),
+            "phase": phase,
+            "iowait": iowait_val,
+            "load": load_val,
+            "stopped_services": list(state.get("incident_services", [])),
+        }
+    )
+    _write(path, json.dumps(samples, indent=2))
 
 
 def collect_incident_snapshot(
@@ -218,7 +267,9 @@ def collect_incident_snapshot(
         _capture_initial(config, services, directory, now)
         state["log_capture_since"] = now.isoformat()
     else:
-        capture_incident_logs(config, services, state, now, directory)
+        # Ultima passata senza spostare il marker: il marker viene azzerato
+        # subito dopo dalla chiusura dell'incidente.
+        capture_incident_logs(config, services, state, now, directory, advance=False)
     read_metrics = metrics_fn or get_glances_metrics
     _write_metrics(directory, read_metrics(config), state, now, phase)
     _write_summary(directory, state, services, start, now, phase)

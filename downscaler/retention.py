@@ -102,12 +102,24 @@ def _delete(path: Path, reason: str, dry_run: bool) -> bool:
     return True
 
 
-def _collect(root: Path, matcher: Callable[[str], datetime | None], days: int) -> list[_Item]:
+def _collect(
+    root: Path,
+    matcher: Callable[[str], datetime | None],
+    days: int,
+    directories: bool = False,
+) -> list[_Item]:
     """Elementi con data riconoscibile dentro `root`; il resto non si tocca."""
     if not root.is_dir():
         return []
+    try:
+        children = sorted(root.iterdir())
+    except OSError as e:
+        log.error(f"Retention: impossibile leggere {root}: {e}")
+        return []
     items = []
-    for child in sorted(root.iterdir()):
+    for child in children:
+        if directories and not child.is_dir():
+            continue
         when = matcher(child.name)
         if when is None:
             continue
@@ -134,15 +146,23 @@ def _enforce_cap(items: list[_Item], max_total_mb: int, dry_run: bool) -> list[P
     return removed
 
 
-def cleanup(config: dict, now: datetime, dry_run: bool = False) -> list[Path]:
-    """Cancella log e incidenti oltre le soglie; ritorna i path tolti (o da togliere)."""
+def cleanup(config: dict, now: datetime, dry_run: bool = False, keep: tuple[Path, ...] = ()) -> list[Path]:
+    """Cancella log e incidenti oltre le soglie; ritorna i path tolti (o da togliere).
+
+    `keep` sono i path che non si devono toccare in nessun caso: il log del
+    giorno in scrittura e la cartella dell'incidente in corso. Senza, il tetto
+    di spazio cancellerebbe il file aperto dal FileHandler (le scritture
+    finirebbero su un inode senza nome) o la cartella che si sta riempiendo.
+    """
     retention = config.get("retention") or {}
     if not retention.get("enabled", True):
         return []
     incidents_dir = Path(config.get("incidents", {}).get("dir", DEFAULT_INCIDENTS_DIR))
     reference = _naive(now)
+    intoccabili = {Path(path) for path in keep}
     items = _collect(config_mod.LOG_DIR, _log_when, retention.get("log_days", DEFAULT_DAYS))
-    items += _collect(incidents_dir, _incident_when, retention.get("incident_days", DEFAULT_DAYS))
+    items += _collect(incidents_dir, _incident_when, retention.get("incident_days", DEFAULT_DAYS), directories=True)
+    items = [item for item in items if item.path not in intoccabili]
 
     removed: list[Path] = []
     kept: list[_Item] = []
