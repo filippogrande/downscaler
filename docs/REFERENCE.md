@@ -79,10 +79,22 @@ la riga e' sbagliata.
 
 | Vuoi... | File | Entry point |
 |---|---|---|
-| Raccogliere lo snapshot (log + metriche + summary) | `downscaler/incidents.py` | `collect_incident_snapshot()` |
-| Salvare i log di un container nella finestra | `downscaler/incidents.py` | `_dump_container_log()` |
+| Aprire o chiudere la cartella d'incidente | `downscaler/incidents.py` | `collect_incident_snapshot()` |
+| Catturare la finestra prima dell'incidente | `downscaler/incidents.py` | `_capture_initial()` |
+| Appendere le righe nuove durante l'incidente | `downscaler/incidents.py` | `capture_incident_logs()` |
+| Cambiare come si chiama `docker logs` | `downscaler/incidents.py` | `_docker_logs()` |
 | Scrivere `metrics.json` | `downscaler/incidents.py` | `_write_metrics()` |
+| Scrivere `summary.txt` | `downscaler/incidents.py` | `_write_summary()` |
 | Inviare il report finale | `downscaler/incidents.py` | `send_incident_report()` |
+
+## Retention dei log
+
+| Vuoi... | File | Entry point |
+|---|---|---|
+| Cancellare log e incidenti scaduti | `downscaler/retention.py` | `cleanup()` |
+| Cambiare quali nomi hanno una data | `downscaler/retention.py` | `LOG_FILE_RE`, `INCIDENT_DIR_RE` |
+| Applicare il tetto di spazio | `downscaler/retention.py` | `_enforce_cap()` |
+| Cambiare il nome del file di log del giorno | `downscaler/config.py` | `daily_log_path()` |
 
 ## Configurazione e tolleranza ai vecchi valori
 
@@ -91,7 +103,7 @@ la riga e' sbagliata.
 | Cambiare le soglie di default | `downscaler/config.py` | `DEFAULTS` |
 | Far tollerare una chiave nuova a un config vecchio | `downscaler/config.py` | `_merge_defaults()` |
 | Completare uno stato parziale | `downscaler/config.py` | `_normalize_state()` |
-| Cambiare i path dentro il container | `downscaler/config.py` | `CONFIG_PATH`, `SERVICES_DIR`, `STATE_PATH`, `LOG_PATH` |
+| Cambiare i path dentro il container | `downscaler/config.py` | `CONFIG_PATH`, `SERVICES_DIR`, `STATE_PATH`, `LOG_DIR` |
 | Cambiare il setup del logging | `downscaler/config.py` | `_setup_logging()` |
 | Le eccezioni catturate (YAML, JSON, rete) | `downscaler/config.py` | `YAML_ERRORS`, `JSON_ERRORS`, `NETWORK_ERRORS` |
 
@@ -119,6 +131,7 @@ la riga e' sbagliata.
 | `downscaler/docker_ops.py` | `tests/test_docker_ops.py` |
 | `downscaler/state.py` | `tests/test_state.py` |
 | `downscaler/incidents.py` | `tests/test_incidents.py` |
+| `downscaler/retention.py` | `tests/test_retention.py` |
 | Struttura del repo (Dockerfile, compose, esempi, config) | `tests/test_repo_structure.py` |
 | Fixture condivise | `tests/conftest.py` |
 

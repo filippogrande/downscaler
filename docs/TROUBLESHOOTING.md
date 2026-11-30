@@ -28,13 +28,23 @@ La CI verifica il punto 3 con lo step "Docker image imports downscaler".
 il compose deve montare `/mnt/applicazioni`. Senza il mount il container non li
 vede.
 
-## `IsADirectoryError` sul file di log
+## Il log del downscaler non si scrive (o e' sparito)
 
-**Sintomo**: il log handler non si apre.
+**Sintomo**: `logs/` vuota sull'host, o nessun file del giorno.
 
-**Causa**: il log e' bind-mountato dall'host. Se il file non esiste sull'host,
-Docker crea una **directory**. `entrypoint.sh` crea il file prima di avviare
-Python; `config.py` degrada a stdout se la directory non e' scrivibile.
+**Cause verificate**:
+
+1. **Il compose monta ancora il vecchio file** `/var/log/emergency-stop.log`:
+   il codice scrive in `/app/logs/emergency-stop-YYYY-MM-DD.log`, quindi il
+   file montato resta vuoto. Il mount deve essere la directory: `./logs:/app/logs`.
+2. **`logs/` non esiste sull'host**: Docker crea la directory al volo come root,
+   ma se il path e' un file (es. il vecchio `logs` creato per errore) il mount
+   fallisce. `mkdir -p logs` nella cartella di deploy.
+3. **Directory non scrivibile**: `config.py` degrada a stdout e lo scrive su
+   stderr (`ATTENZIONE: impossibile scrivere il log su ...`). Il container gira
+   come root, quindi succede solo con mount esotici.
+
+Il log resta comunque su `docker logs emergency-stop` (stdout).
 
 ## Le metriche non si leggono
 
@@ -45,6 +55,39 @@ Python; `config.py` degrada a stdout se la directory non e' scrivibile.
 - `iowait` e' in `/api/4/cpu`, non nel plugin `system`.
 - **Non usare `0.0` come valore mancante**: significherebbe "tutto ok" e impedirebbe
   lo stop proprio quando serve. Il codice salta il giro.
+
+## I log di un servizio fermato spariscono
+
+**Sintomo**: nel log `docker logs <container>` di un servizio appena fermato
+dal downscaler non c'e' piu' niente, o l'incidente ha i log solo da dopo.
+
+**Causa**: il servizio e' stato fermato con `docker compose down`, che
+**distrugge** il container (e il suo json-file). Il downscaler usa `stop`
+(apposta) e `start` (riaccende lo stesso container) proprio per questo: se
+vedi un container con un ID nuovo dopo un incidente, e' passato dal ripiego
+`up -d` (il container era stato rimosso o l'immagine cancellata) e il suo log
+riparte da zero. Il caso e' nel log del downscaler:
+`` `compose start` fallito ... provo `up -d` ``.
+
+## La retention non cancella niente
+
+**Verifiche in ordine**:
+
+1. `DRY_RUN=true`? In dry-run la retention elenca soltanto
+   (`Retention [dry-run]: rimuoverei ...`).
+2. `retention.enabled` e' `true` in `config.yaml`?
+3. Il nome contiene una data? Solo `emergency-stop-YYYY-MM-DD.log` e
+   `incidents/YYYY-MM-DD_HH-MM-SS/` sono candidati: un file rinominato a mano
+   senza data non viene mai toccato (voluto).
+4. Il totale e' sotto `max_total_mb`? Il tetto cancella solo cio' che eccede.
+5. La soglia e' in giorni interi: un file di 29 giorni e 23 ore resta.
+
+## Un incidente ha due cartelle con timestamp diversi
+
+Non deve succedere: la cartella e' una sola, con la data d'**inizio**, e la
+chiusura scrive nella stessa. Se ne trovi due, lo stato non e' stato salvato
+tra un giro e l'altro (`log_capture_since`/`incident_start` in `state.json`):
+controlla che il volume `state` sia montato e scrivibile.
 
 ## Il recovery non riavvia niente
 
@@ -67,7 +110,7 @@ Il confronto dei nomi container e' **esatto**, non per sottostringa. Se vedi
 questo sintoma e' tornato il bug: controlla `running_containers()`.
 
 Nota: `prowlarr` e `prowlarr_flaresolverr` sono nello STESSO compose, quindi
-`down` li ferma insieme (voluto). Il matching resta esatto: flaresolverr non si
+`stop` li ferma insieme (voluto). Il matching resta esatto: flaresolverr non si
 ferma da solo.
 
 ## Un log di allarme solleva `ValueError`
