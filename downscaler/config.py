@@ -139,9 +139,11 @@ STATE_DEFAULTS = {
     # Finestra di manutenzione Uptime Kuma aperta da NOI (l'id sta qui, non in
     # Kuma: la riconciliazione chiude solo quello che abbiamo aperto noi).
     #   maintenance_id -> id della finestra in Kuma, None se non ce n'e'
-    #   pending        -> servizio -> {monitor, monitor_ids, resume_at}
+    #   pending        -> servizio -> {monitors, monitor_ids, resume_at, released}
     #                     `resume_at` e' la scadenza della riapertura dei monitor
-    #                     (ISO) e sostituisce lo `sleep` fra un giro e l'altro.
+    #                     (ISO) e sostituisce lo `sleep` fra un giro e l'altro;
+    #                     `released` marca un servizio la cui riapertura Kuma ha
+    #                     rifiutato, da ritentare anche se e' ancora fermo.
     "kuma": {
         "maintenance_id": None,
         "pending": {},
