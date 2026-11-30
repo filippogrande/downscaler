@@ -47,22 +47,48 @@ def load_services(services_dir: Path, log_missing: bool = True) -> list[dict]:
         if isinstance(service_names, str):
             service_names = [service_names]
 
-        services.append(
-            {
-                "name": raw["name"],
-                "compose_dir": Path(raw["compose_dir"]),
-                "compose_file": raw.get("compose_file", DEFAULT_COMPOSE_FILE),
-                "service_names": list(service_names),
-                "can_stop": bool(raw.get("can_stop", True)),
-                "can_restart": bool(raw.get("can_restart", True)),
-                "one_shot": bool(raw.get("one_shot", False)),
-                "priority": int(raw.get("priority", DEFAULT_PRIORITY)),
-                "note": raw.get("note", ""),
-            }
-        )
+        services.append(_service_entry(raw, path.name, service_names))
 
     services.sort(key=lambda s: s["priority"])
     return services
+
+
+def _service_entry(raw: dict, filename: str, service_names: list[str]) -> dict:
+    """Il servizio normalizzato che il resto del programma usa."""
+    return {
+        "name": raw["name"],
+        "compose_dir": Path(raw["compose_dir"]),
+        "compose_file": raw.get("compose_file", DEFAULT_COMPOSE_FILE),
+        "service_names": list(service_names),
+        "can_stop": bool(raw.get("can_stop", True)),
+        "can_restart": bool(raw.get("can_restart", True)),
+        "one_shot": bool(raw.get("one_shot", False)),
+        "priority": int(raw.get("priority", DEFAULT_PRIORITY)),
+        "kuma_monitors": _kuma_monitors(raw, filename),
+        "note": raw.get("note", ""),
+    }
+
+
+def _kuma_monitors(raw: dict, filename: str) -> list[str]:
+    """I monitor Uptime Kuma da silenziare quando il servizio si ferma.
+
+    Solo mappatura esplicita: senza `kuma_monitors` il servizio non viene mai
+    toccato (i `can_stop: false` restano fuori senza doverlo ricordare). Una
+    stringa singola vale come lista di uno; il tipo sbagliato e' un errore nel
+    log, non una lista vuota silenziosa.
+    """
+    value = raw.get("kuma_monitors")
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if not isinstance(value, list):
+        log.error(
+            f"Config {filename} ({raw.get('name')}): kuma_monitors deve essere una lista di nomi, "
+            f"trovato {type(value).__name__}"
+        )
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def restartable_services(services: list[dict], state: dict) -> list[dict]:
