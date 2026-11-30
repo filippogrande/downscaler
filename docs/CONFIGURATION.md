@@ -9,6 +9,7 @@
 | Soglie, Glances, Telegram, incidenti | `config.yaml` | a ogni giro (60s) |
 | Servizi gestiti | `services/<nome>.yaml` (nel deploy) / `examples/services/` (nel repo) | a ogni giro |
 | Flag `DRY_RUN` | `docker-compose.yml` -> `environment.DRY_RUN` | solo all'avvio |
+| Fuso orario | `docker-compose.yml` -> `environment.TZ` (`Europe/Rome`) | solo all'avvio |
 
 Il file `config.yaml` nel repo contiene i placeholder (`INSERISCI_BOT_TOKEN`):
 non e' la configurazione reale del server.
@@ -55,6 +56,7 @@ non e' la configurazione reale del server.
 | `telegram_report` | report finale via Telegram | `true` |
 | `pre_incident_min` | minuti PRIMA dell'inizio da catturare | `10` |
 | `pre_incident_lines` | se in quella finestra non c'e' nulla: ultime N righe | `10` |
+| `log_max_lines` | tetto righe per container a ogni giro di cattura | `2000` |
 
 ### `retention`
 
@@ -67,7 +69,8 @@ non e' la configurazione reale del server.
 
 La retention gira a ogni giro del loop (60s) e si basa sulla **data nel nome**
 dei file e delle cartelle, non sul mtime. In `DRY_RUN` non cancella: elenca
-solo cosa toglierebbe.
+solo cosa toglierebbe. Non tocca mai il log del giorno in scrittura ne' la
+cartella dell'incidente in corso, nemmeno quando applica il tetto di spazio.
 
 Le chiavi assenti in un config vecchio prendono i `DEFAULTS` di
 `downscaler/config.py`: un config scritto da una versione precedente non fa

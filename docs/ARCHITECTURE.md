@@ -81,7 +81,7 @@ Ogni incidente produce UNA cartella, con la data d'inizio nel nome:
 incidents/2026-10-17_22-30-15/
   ├── radarr-radarr-1.log   <- log del container: pre-incidente + tutto l'incidente
   ├── sonarr.log
-  ├── metrics.json          <- iowait/load all'inizio e alla fine
+  ├── metrics.json          <- lista dei campioni (inizio e fine) di iowait/load
   └── summary.txt           <- durata, servizi fermati, container catturati
 ```
 
@@ -90,13 +90,20 @@ incidents/2026-10-17_22-30-15/
   Se in quella finestra il container non ha scritto nulla, salva la coda di
   `pre_incident_lines` righe (default 10).
 - **Durante** (`capture_incident_logs`): a ogni giro appende solo le righe
-  prodotte dopo l'ultima cattura (`docker logs --since`); il marker
-  `log_capture_since` in `state.json` dice da dove ripartire, perche' ogni giro
-  e' un processo nuovo.
-- **Fine** (`collect_incident_snapshot(..., "end")`): ultimo append nella STESSA
-  cartella, poi la cattura si ferma.
+  prodotte dopo l'ultima cattura (`docker logs --since`), al massimo
+  `log_max_lines` righe per container per giro; il marker `log_capture_since`
+  in `state.json` dice da dove ripartire, perche' ogni giro e' un processo
+  nuovo.
+- **Timestamp**: ogni riga catturata ha il timestamp di docker (`--timestamps`),
+  quindi si correla con il log del downscaler.
+- **Fine**: ultima passata e chiusura, poi la cattura si ferma. Se nessun
+  servizio e' stato fermato, l'incidente si chiude lo stesso appena le metriche
+  rientrano: altrimenti resterebbe aperto per sempre.
 - **Non si salva lo storico**: solo la finestra attorno all'incidente. Salvare
   tutto vorrebbe dire riempire il disco con un servizio in loop di errori.
+- **Cattura fallita**: se `docker logs` non risponde, il file dell'incidente
+  contiene la riga `[cattura fallita: ...]`: quel tratto non viene riletto, ma
+  il buco e' dichiarato.
 - **Report Telegram**: alla fine dell'incidente.
 
 ## Log del downscaler
@@ -105,6 +112,9 @@ Un file per giorno in `/app/logs` (`emergency-stop-YYYY-MM-DD.log`), montato
 dall'host come directory (`./logs`). Con il bind su un singolo file, ruotare
 significherebbe rinominare il file montato: resta agganciato all'inode vecchio
 e le scritture successive finiscono dentro il container, invisibili sull'host.
+
+Il container ha `TZ=Europe/Rome` (e `tzdata` nell'immagine): nomi dei file,
+timestamp degli incidenti e `--since` di docker usano l'ora locale, non UTC.
 
 ## Retention
 
@@ -115,10 +125,15 @@ e le scritture successive finiscono dentro il container, invisibili sull'host.
 - se il totale supera `retention.max_total_mb` (2048) i piu' vecchi spariscono
   anche sotto i 30 giorni.
 
+Due cose non sono **mai** candidate, nemmeno dal tetto di spazio: il log del
+giorno in scrittura (cancellarlo mentre il FileHandler lo tiene aperto
+lascerebbe le scritture su un inode senza nome) e la cartella dell'incidente in
+corso (si perderebbe la cattura per il resto dell'incidente). Sono esclusi
+esplicitamente da `cleanup(..., keep=...)`.
+
 La data si legge dal **nome**, non dal mtime: un file toccato oggi non deve
 sembrare nuovo, e un incidente lungo non deve sembrare recente per il mtime
-della cartella. Il file di log attivo e' sempre di oggi, quindi non e' mai
-candidato. L'operazione e' idempotente e costa un listdir: la pulizia del
+della cartella. L'operazione e' idempotente e costa un listdir: la pulizia del
 giorno e' fatta al primo controllo dopo mezzanotte. In `DRY_RUN` non cancella
 niente, elenca soltanto cosa toglierebbe.
 
