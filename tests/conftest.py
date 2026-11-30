@@ -10,6 +10,7 @@ import importlib.util
 import json
 import sys
 import tokenize
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -161,3 +162,146 @@ def mock_glances(module, monkeypatch):
     valori = {"iowait": 1.0, "load": 1.0}
     monkeypatch.setattr(module, "get_glances_metrics", lambda config, *a, **k: (valori["iowait"], valori["load"]))
     return valori
+
+
+# -- Kuma: client finto e fabbriche per i test --------------------------------
+# Vivono qui e non in `test_kuma.py` per non duplicarli: il limite del repo e'
+# 500 righe per file, e il client finto e' un doppio di test, non produzione.
+class FakeKuma:
+    """Client Kuma finto: stessa superficie usata da `KumaWindow`, zero rete."""
+
+    def __init__(self, monitors=None, eventi=None):
+        self.monitors = monitors if monitors is not None else [
+            {"id": 1, "name": "jellyfin"},
+            {"id": 2, "name": "jellyfin-api"},
+            {"id": 3, "name": "nextcloud"},
+            {"id": 4, "name": "karakeep"},
+        ]
+        self.eventi = eventi if eventi is not None else []
+        self.maintenances = {}
+
+    def get_monitors(self):
+        self.eventi.append(("get_monitors",))
+        return list(self.monitors)
+
+    def get_maintenances(self):
+        self.eventi.append(("get_maintenances",))
+        return list(self.maintenances.values())
+
+    def add_maintenance(self, **kwargs):
+        mid = max(self.maintenances, default=0) + 1
+        self.maintenances[mid] = {"id": mid, "title": kwargs.get("title"), "monitors": []}
+        self.eventi.append(("add_maintenance", mid))
+        return {"maintenanceID": mid}
+
+    def add_monitor_maintenance(self, id_, monitors):
+        self.maintenances[id_]["monitors"] = [m["id"] for m in monitors]
+        self.eventi.append(("add_monitor_maintenance", id_, [m["id"] for m in monitors]))
+        return {"msg": "ok"}
+
+    def pause_maintenance(self, id_):
+        self.eventi.append(("pause_maintenance", id_))
+        return {"msg": "ok"}
+
+    def delete_maintenance(self, id_):
+        self.eventi.append(("delete_maintenance", id_))
+        self.maintenances.pop(id_, None)
+        return {"msg": "ok"}
+
+    def pause_monitor(self, id_):
+        self.eventi.append(("pause_monitor", id_))
+        return {"msg": "ok"}
+
+    def resume_monitor(self, id_):
+        self.eventi.append(("resume_monitor", id_))
+        return {"msg": "ok"}
+
+    def disconnect(self):
+        self.eventi.append(("disconnect",))
+
+
+# Ora locale naive, come quella che il downscaler scrive nello stato.
+ORA_KUMA = datetime(2026, 11, 30, 22, 0, 0)  # noqa: DTZ001
+
+
+def kuma_config(**kuma):
+    """Config con la sezione `kuma` attiva: il resto non serve a questi test."""
+    base = {
+        "enabled": True,
+        "url": "http://kuma:3001",
+        "username": "admin",
+        "password": "segreta",
+        "timeout_sec": 10,
+        "resume_delay_sec": 60,
+    }
+    base.update(kuma)
+    return {"kuma": base, "recovery": {"restart_delay_sec": 0}}
+
+
+def kuma_stato(**campi):
+    """Stato minimo con la sezione `kuma` come la scrive config.STATE_DEFAULTS."""
+    base = {
+        "mode": "monitor",
+        "stopped_services": [],
+        "incident_services": [],
+        "incident_start": "2026-11-30T22:00:00",
+        "failed_stops": [],
+        "kuma": {"maintenance_id": None, "pending": {}},
+    }
+    base.update(campi)
+    return base
+
+
+def kuma_servizio(nome, monitor=None):
+    """Servizio gestibile con la mappatura dei monitor Kuma."""
+    return {
+        "name": nome,
+        "compose_dir": Path("/x"),
+        "compose_file": "docker-compose.yml",
+        "service_names": [nome],
+        "can_stop": True,
+        "can_restart": True,
+        "one_shot": False,
+        "priority": 50,
+        "kuma_monitors": list(monitor or []),
+        "note": "",
+    }
+
+
+def kuma_azioni(finestra, **sostituzioni):
+    """Actions con tutti gli effetti finti e la finestra Kuma indicata."""
+    from downscaler.monitoring import Actions
+
+    effetti = {
+        "save": lambda state: None,
+        "notify": lambda messaggio, config: None,
+        "stop": lambda service: True,
+        "start": lambda service: True,
+        "snapshot": lambda *a, **k: None,
+        "report": lambda *a, **k: None,
+        "sample": lambda *a, **k: (1.0, 1.0),
+        "kuma": finestra,
+    }
+    effetti.update(sostituzioni)
+    return Actions(**effetti)
+
+
+def kuma_finestra(fake, stato, **kuma):
+    """Una KumaWindow con il client finto iniettato (niente socket.io)."""
+    from downscaler.kuma import KumaWindow
+
+    return KumaWindow(kuma_config(**kuma), stato, connect=lambda _config: fake)
+
+
+@pytest.fixture
+def kuma():
+    """Helper dei test Kuma: client finto + fabbriche, senza import ripetuti."""
+    return SimpleNamespace(
+        FakeKuma=FakeKuma,
+        ora=ORA_KUMA,
+        config=kuma_config,
+        stato=kuma_stato,
+        servizio=kuma_servizio,
+        azioni=kuma_azioni,
+        finestra=kuma_finestra,
+    )
