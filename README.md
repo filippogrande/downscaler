@@ -43,6 +43,17 @@ Tre cose che bloccano il servizio se non sono rispettate (verificate 24/10/26):
 `/mnt/applicazioni/yml/docker/emergency-stop/` e' quello reale ed e' tenuto a
 mano (`DRY_RUN=false`). Ogni modifica va fatta su entrambi.
 
+I valori che sono segreti (credenziali di Uptime Kuma, token del bot) **non**
+vanno nel compose ne' in `config.yaml`: stanno nel `.env` accanto al compose, che
+il container legge con `env_file: .env`. Copialo dal template e dagli i permessi:
+
+```bash
+cp .env.example .env && chmod 600 .env
+```
+
+`.env` e' in `.gitignore`: non finisce mai nel repo. Le variabili esportate nella
+shell dell'host non entrano nel container.
+
 ## Struttura
 
 | Cartella | Contenuto |
