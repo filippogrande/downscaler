@@ -40,8 +40,8 @@ def load_state(path: Path | None = None) -> dict:
     return state
 
 
-def save_state(state: dict, path: Path | None = None) -> None:
-    """Salva lo stato in modo atomico.
+def save_state(state: dict, path: Path | None = None) -> bool:
+    """Salva lo stato in modo atomico. False se la scrittura non e' riuscita.
 
     In dry-run NON viene scritto: l'obiettivo del dry-run e' non toccare
     nulla di persistente. La finestra delle metriche viene comunque
@@ -53,12 +53,16 @@ def save_state(state: dict, path: Path | None = None) -> None:
     uno `state.json` troncato. `load_state` lo tratterebbe come "riparto da
     zero" e la finestra di manutenzione di Kuma resterebbe aperta per sempre,
     perche' senza `kuma.maintenance_id` nessuno sa piu' di averla aperta.
+
     Un errore di scrittura (disco pieno, volume in sola lettura) non deve far
-    morire il giro: si logga e si prosegue.
+    morire il giro, ma NON e' un dettaglio: ritorna False, e chi sta per
+    fermare un servizio lo usa per annullare lo stop. Proseguire come se lo
+    stato fosse salvato lascerebbe una finestra di manutenzione orfana in Kuma
+    (nessuno sa piu' di averla aperta) e un servizio spento senza traccia.
     """
     if config_mod.DRY_RUN:
         log.info("[dry-run] stato NON scritto")
-        return
+        return True
     state_path = path or config_mod.STATE_PATH
     state_path.parent.mkdir(parents=True, exist_ok=True)
     temporaneo = state_path.with_name(f"{state_path.name}.tmp")
@@ -74,6 +78,8 @@ def save_state(state: dict, path: Path | None = None) -> None:
             temporaneo.unlink()
         except OSError:
             pass
+        return False
+    return True
 
 
 def send_telegram(message: str, config: dict) -> None:
