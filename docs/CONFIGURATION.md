@@ -10,7 +10,7 @@
 | Servizi gestiti | `services/<nome>.yaml` (nel deploy) / `examples/services/` (nel repo) | a ogni giro |
 | Flag `DRY_RUN` | `docker-compose.yml` -> `environment.DRY_RUN` | solo all'avvio |
 | Fuso orario | `docker-compose.yml` -> `environment.TZ` (`Europe/Rome`) | solo all'avvio |
-| Credenziali Uptime Kuma | `.env` accanto al compose (`KUMA_USERNAME`, `KUMA_PASSWORD`), letto via `env_file` | a ogni giro |
+| Credenziali Uptime Kuma | `.env` accanto al compose (`KUMA_USERNAME`, `KUMA_PASSWORD`), letto via `env_file` | al riavvio del container (`docker compose up -d`): l'ambiente non cambia a caldo |
 
 Il file `config.yaml` nel repo contiene i placeholder (`INSERISCI_BOT_TOKEN`):
 non e' la configurazione reale del server.

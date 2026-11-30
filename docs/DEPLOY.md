@@ -15,8 +15,9 @@ cp -r /mnt/applicazioni/emergency-stop-repo/examples/services/* services/
 # .env con le credenziali (Uptime Kuma): il file VERO non e' nel repo
 cp /mnt/applicazioni/emergency-stop-repo/.env.example .env
 chmod 600 .env
-# poi riempi KUMA_USERNAME / KUMA_PASSWORD: senza .env il container parte,
-# ma le finestre di manutenzione restano disattivate (credenziali assenti).
+# poi riempi KUMA_USERNAME / KUMA_PASSWORD. Il file DEVE esistere, anche
+# vuoto: `env_file` e' obbligatorio, senza `.env` `docker compose up -d` esce
+# con "env file ... not found" e il downscaler non parte affatto.
 ```
 
 **Nessun build locale**: l'immagine la builda GitHub Actions a ogni merge su `main`
