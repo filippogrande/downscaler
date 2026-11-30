@@ -1,0 +1,156 @@
+"""Retention dei log: cancellazione per eta' e tetto complessivo di spazio.
+
+Due categorie, entrambe con la **data nel nome** (mai il mtime: un file toccato
+oggi non deve sembrare nuovo):
+
+- `emergency-stop-YYYY-MM-DD.log` in `LOG_DIR` — i log del downscaler;
+- `incidents/YYYY-MM-DD_HH-MM-SS/` — le cartelle di un incidente.
+
+`cleanup()` e' idempotente e costa un listdir: si chiama a ogni giro del loop,
+quindi la pulizia del giorno e' gia' fatta al primo controllo dopo mezzanotte.
+In `DRY_RUN` non cancella niente: elenca soltanto cosa toglierebbe.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from downscaler import config as config_mod
+
+log = config_mod.log
+
+DEFAULT_INCIDENTS_DIR = "/app/incidents"
+DEFAULT_DAYS = 30
+_MB = 1024 * 1024
+
+LOG_FILE_RE = re.compile(rf"^{re.escape(config_mod.LOG_PREFIX)}-(\d{{4}}-\d{{2}}-\d{{2}})\.log$")
+INCIDENT_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})$")
+
+
+@dataclass(frozen=True)
+class _Item:
+    """Un elemento cancellabile: path, data letta dal nome, byte e soglia in giorni."""
+
+    path: Path
+    when: datetime
+    size: int
+    days: int
+
+
+def _naive(when: datetime) -> datetime:
+    """I nomi sono scritti con l'ora locale del container: il confronto resta naive."""
+    return when.replace(tzinfo=None)
+
+
+def _log_when(name: str) -> datetime | None:
+    """Data di un file di log del downscaler, o None se il nome non la contiene."""
+    match = LOG_FILE_RE.match(name)
+    if match is None:
+        return None
+    try:
+        return datetime.combine(date.fromisoformat(match.group(1)), datetime.min.time())
+    except ValueError:
+        return None
+
+
+def _incident_when(name: str) -> datetime | None:
+    """Data di una cartella d'incidente, o None se il nome non la contiene."""
+    match = INCIDENT_DIR_RE.match(name)
+    if match is None:
+        return None
+    day, hour, minute, second = match.groups()
+    stamp = f"{day} {hour}:{minute}:{second}"
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def _size(path: Path) -> int:
+    """Byte di un file, o somma dei byte dei file contenuti in una directory."""
+    if path.is_file():
+        return path.stat().st_size
+    return sum(child.stat().st_size for child in path.rglob("*") if child.is_file())
+
+
+def _remove(path: Path) -> bool:
+    """Cancella file o directory. False (con errore in log) se non riesce."""
+    try:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    except OSError as e:
+        log.error(f"Retention: impossibile rimuovere {path}: {e}")
+        return False
+    return True
+
+
+def _delete(path: Path, reason: str, dry_run: bool) -> bool:
+    """Cancella (o annuncia, in dry-run) un elemento e ritorna se e' andata."""
+    if dry_run:
+        log.info(f"Retention [dry-run]: rimuoverei {path} ({reason})")
+        return True
+    if not _remove(path):
+        return False
+    log.info(f"Retention: rimosso {path} ({reason})")
+    return True
+
+
+def _collect(root: Path, matcher: Callable[[str], datetime | None], days: int) -> list[_Item]:
+    """Elementi con data riconoscibile dentro `root`; il resto non si tocca."""
+    if not root.is_dir():
+        return []
+    items = []
+    for child in sorted(root.iterdir()):
+        when = matcher(child.name)
+        if when is None:
+            continue
+        try:
+            items.append(_Item(child, when, _size(child), days))
+        except OSError as e:
+            log.warning(f"Retention: impossibile leggere {child}: {e}")
+    return items
+
+
+def _enforce_cap(items: list[_Item], max_total_mb: int, dry_run: bool) -> list[Path]:
+    """Cancella i piu' vecchi finche' il totale rientra nel tetto (0 = nessun tetto)."""
+    if max_total_mb <= 0:
+        return []
+    limit = max_total_mb * _MB
+    total = sum(item.size for item in items)
+    removed = []
+    for item in sorted(items, key=lambda entry: entry.when):
+        if total <= limit:
+            break
+        if _delete(item.path, f"oltre il tetto di {max_total_mb} MB", dry_run):
+            removed.append(item.path)
+            total -= item.size
+    return removed
+
+
+def cleanup(config: dict, now: datetime, dry_run: bool = False) -> list[Path]:
+    """Cancella log e incidenti oltre le soglie; ritorna i path tolti (o da togliere)."""
+    retention = config.get("retention") or {}
+    if not retention.get("enabled", True):
+        return []
+    incidents_dir = Path(config.get("incidents", {}).get("dir", DEFAULT_INCIDENTS_DIR))
+    reference = _naive(now)
+    items = _collect(config_mod.LOG_DIR, _log_when, retention.get("log_days", DEFAULT_DAYS))
+    items += _collect(incidents_dir, _incident_when, retention.get("incident_days", DEFAULT_DAYS))
+
+    removed: list[Path] = []
+    kept: list[_Item] = []
+    for item in items:
+        if item.when < reference - timedelta(days=item.days):
+            if _delete(item.path, f"piu' vecchio di {item.days} giorni", dry_run):
+                removed.append(item.path)
+        else:
+            kept.append(item)
+    removed += _enforce_cap(kept, retention.get("max_total_mb") or 0, dry_run)
+    return removed
