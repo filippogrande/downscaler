@@ -34,6 +34,22 @@ docker run --rm \
 `--dry-run` stampa i comandi e non scrive `state.json`. Utile anche con valori
 simulati: `--simulate-iowait 96 --simulate-load 2`.
 
+## Il `.env` del server
+
+Il container non eredita l'ambiente dell'host: legge il file `.env` che sta
+accanto al `docker-compose.yml` (`env_file: .env`). Quel file **non** sta nel
+repo: e' in `.gitignore`.
+
+```bash
+cd /mnt/applicazioni/yml/docker/emergency-stop
+cp .env.example .env && chmod 600 .env
+# riempi nel .env i valori che sono segreti (KUMA_USERNAME, KUMA_PASSWORD, ...)
+docker compose up -d   # ricrea il container per leggere il nuovo .env
+```
+
+Se una variabile non e' nel `.env`, il container non la vede: non basta
+`export` nella shell dell'host.
+
 ## Farlo lavorare davvero
 
 `docker-compose.yml` ha `DRY_RUN: "true"`. Per attivarlo:
@@ -52,7 +68,7 @@ docker logs -f emergency-stop
 # stato
 docker compose exec emergency-stop cat /app/state/state.json
 
-# ricomincia (dopo un cambio a DRY_RUN)
+# ricomincia (dopo un cambio a DRY_RUN o al .env)
 docker compose restart emergency-stop
 
 # aggiorna l'immagine dopo un nuovo merge su main
@@ -88,12 +104,20 @@ connessione.
      resume_delay_sec: 60
    ```
 
-2. Metti **utente e password** solo nell'ambiente del container:
-   `KUMA_USERNAME` e `KUMA_PASSWORD`. Dove, dipende da come e' deployato: il
-   compose del repo usa valori letterali (niente `env_file`, niente
-   interpolazione `${...}`, regola verificata dai test), quindi sul server si
-   mettono nell'`environment:` del compose **reale** — che non sta nel repo —
-   oppure nell'env passato al container. Nessuna credenziale va committata.
+2. Metti **utente e password** nel `.env` accanto al compose, non nel file
+   committato:
+
+   ```bash
+   cd /mnt/applicazioni/yml/docker/emergency-stop
+   cp .env.example .env && chmod 600 .env
+   # poi riempi nel .env:
+   #   KUMA_USERNAME=...
+   #   KUMA_PASSWORD=...
+   ```
+
+   Il compose legge quel file con `env_file: .env`, quindi le variabili entrano
+   nel container; `.env` e' in `.gitignore` e non va committato. Non basta
+   esportare le variabili nella shell dell'host: il container non le vede.
 3. Nel file di servizio aggiungi i monitor da silenziare, con il **nome esatto**
    che vedi in Kuma:
 
@@ -103,13 +127,13 @@ connessione.
      - jellyfin-api
    ```
 
-4. Riavvia il container per far leggere l'ambiente (`docker compose up -d`) e
+4. Riavvia il container per far leggere il `.env` (`docker compose up -d`) e
    guarda il log: al primo stop deve comparire
    `Kuma: finestra di manutenzione #N aperta`, e alla riapertura
    `Kuma: finestra di manutenzione #N chiusa e cancellata`.
 
 Se nel log compare `credenziali mancanti`, `KUMA_USERNAME` o `KUMA_PASSWORD`
-non sono arrivate al container: nessuna connessione viene tentata.
+non sono nel `.env`: nessuna connessione viene tentata.
 
 Per provare senza aspettare un incidente vero: `DRY_RUN=true` scrive solo
 `[dry-run] Kuma: aprirei la manutenzione per ...`, mentre
