@@ -293,6 +293,13 @@ def handle_monitor(
         state["mode"] = "recovery"
         state["recovery_started_at"] = now.isoformat()
         actions.save(state)
+    elif state["incident_start"]:
+        # Incidente aperto ma NESSUN servizio fermato (tutti gli stop falliti o
+        # nessun candidato): _close_incident non verrebbe mai chiamato e
+        # incident_start resterebbe valorizzato per sempre, con la cattura dei
+        # log che continua a ogni giro. Qui si chiude.
+        log.info("Metriche sotto soglia senza servizi fermati: chiudo l'incidente")
+        _close_incident(config, services_list, state, now, actions)
 
 
 def _start_incident(config: dict, services_list: list[dict], state: dict, now: datetime, actions: Actions) -> None:
