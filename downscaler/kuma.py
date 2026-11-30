@@ -132,8 +132,21 @@ def _monitor_index(monitors: list[dict]) -> dict[str, list[int]]:
 
 
 def _silenced_ids(pending: dict) -> list[int]:
-    """Gli id dei monitor elencati in `pending`, senza duplicati."""
-    return sorted({monitor_id for entry in pending.values() for monitor_id in entry["monitor_ids"]})
+    """Gli id dei monitor da TENERE silenziati, senza duplicati.
+
+    Le voci marcate `released` sono escluse: significano "questo servizio va
+    riaperto, Kuma non ha ancora accettato". Rimetterle nella finestra
+    all'apertura di un altro servizio risilenzierebbe per un giro un servizio
+    che e' acceso (e se cade proprio in quel giro l'alert non parte).
+    """
+    return sorted(
+        {
+            monitor_id
+            for entry in pending.values()
+            if not entry.get("released")
+            for monitor_id in entry["monitor_ids"]
+        }
+    )
 
 
 class KumaWindow:
@@ -320,6 +333,26 @@ class KumaWindow:
         pending.pop(service_name)
         if self._sync(api, window, reason, pending):
             log.info(f"Kuma: riapro i monitor di {service_name} ({reason})")
+
+    def release_expired(self, now: datetime, reason: str = "fine incidente") -> None:
+        """Riapre solo i monitor la cui attesa e' scaduta; gli altri restano muti.
+
+        Alla fine dell'incidente `release_all` riaprirebbe anche il servizio
+        riavviato pochi secondi prima, contro il `resume_delay_sec` promesso:
+        con i default (60s contro lo sleep di 300s) non si vede, con
+        `resume_delay_sec` piu' lungo di `restart_delay_sec` si. Il resto lo
+        chiude la riconciliazione quando la scadenza arriva.
+        """
+        window = _window(self.state)
+        if not window["pending"]:
+            return
+        if config_mod.DRY_RUN:
+            log.info(f"[dry-run] Kuma: chiuderei la manutenzione ({reason})")
+            return
+        api = self._client()
+        if api is None:
+            return
+        self._sync(api, window, reason, self._release_finished(now))
 
     def release_all(self, reason: str = "fine incidente") -> None:
         """Chiude la finestra intera: nessun monitor resta silenziato."""
