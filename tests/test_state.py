@@ -51,7 +51,7 @@ def test_save_state_dry_run_non_scrive(module, tmp_path, monkeypatch):
     state_path = tmp_path / "state.json"
     monkeypatch.setattr(module, "STATE_PATH", state_path)
 
-    module.save_state({"mode": "monitor"})
+    assert module.save_state({"mode": "monitor"}) is True
 
     assert not state_path.exists()
 
@@ -61,7 +61,7 @@ def test_save_state_scrive_il_file(module, tmp_path, monkeypatch):
     state_path = tmp_path / "state.json"
     monkeypatch.setattr(module, "STATE_PATH", state_path)
 
-    module.save_state({"mode": "monitor", "stopped_services": ["radarr"]})
+    assert module.save_state({"mode": "monitor", "stopped_services": ["radarr"]}) is True
 
     assert json.loads(state_path.read_text()) == {"mode": "monitor", "stopped_services": ["radarr"]}
 
@@ -127,12 +127,11 @@ def test_send_telegram_errore_rete_logga_e_non_crasha(module, monkeypatch, caplo
 
 
 def test_save_state_non_muore_se_il_disco_non_scrive(module, tmp_path, monkeypatch, caplog):
-    """Un errore di scrittura non deve uccidere il giro: si logga e si prosegue.
+    """Un errore di scrittura non deve uccidere il giro, ma deve dirlo.
 
-    Se `save_state` solleva, il processo esce (l'entrypoint gira con `set -e`) e
-    lo stop appena eseguito non viene registrato: il giro dopo rilegge lo stato
-    vecchio e l'health check riaccende il servizio. Loop stop/start proprio
-    quando il disco e' pieno.
+    `False` non e' un dettaglio: `_stop_one` usa quel valore per annullare lo
+    stop, altrimenti il servizio resterebbe fermo e la finestra di manutenzione
+    aperta in Kuma senza che nessuno ricordi di averle aperte.
     """
     from downscaler import state as state_mod
 
@@ -144,7 +143,7 @@ def test_save_state_non_muore_se_il_disco_non_scrive(module, tmp_path, monkeypat
 
     monkeypatch.setattr(state_mod.os, "fsync", fsync_ko)
 
-    module.save_state({"mode": "monitor"})
+    assert module.save_state({"mode": "monitor"}) is False
 
     assert not percorso.exists()
     assert "Stato NON salvato" in caplog.text

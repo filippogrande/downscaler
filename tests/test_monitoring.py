@@ -158,3 +158,49 @@ def test_update_window_finestra_piu_corta_del_campione_non_azzera_la_media(modul
 
     assert module.update_window(window, 95.0, 20, 30) == 95.0
     assert len(window) == 1
+
+
+class KumaTimer:
+    """Registra la scadenza chiesta dai riavvii, senza parlare con Kuma."""
+
+    def __init__(self):
+        self.riprese = []
+
+    def schedule_resume(self, nome, quando):
+        self.riprese.append((nome, quando))
+
+
+def test_resume_at_parte_dopo_l_attesa_bloccante(module, monkeypatch):
+    """Il timer Kuma non deve scadere mentre il giro dorme `restart_delay_sec`.
+
+    Il primo giro in cui la riconciliazione puo' girare e' dopo quel sleep piu'
+    l'attesa del loop: con `now + resume_delay` la scadenza sarebbe gia' passata
+    e il monitor resterebbe silenziato i 300s del sleep in piu' del dovuto.
+    """
+    from datetime import timedelta
+
+    monkeypatch.setattr(module.time, "sleep", lambda secondi: None)
+    timer = KumaTimer()
+    actions = module.monitoring.Actions(
+        save=lambda state: True,
+        notify=lambda msg, config: None,
+        stop=lambda service: True,
+        start=lambda service: True,
+        snapshot=lambda *a, **k: None,
+        report=lambda *a, **k: None,
+        sample=lambda *a, **k: (1.0, 1.0),
+        kuma=timer,
+    )
+    now = module.datetime(2026, 11, 30, 22, 0, 0)
+    state = {"stopped_services": ["jellyfin"]}
+
+    module.monitoring._restart_next_service(
+        {"recovery": {"restart_delay_sec": 300}},
+        [{"name": "jellyfin", "can_restart": True}],
+        state,
+        actions,
+        now,
+    )
+
+    assert timer.riprese == [("jellyfin", now + timedelta(seconds=300))]
+    assert state["stopped_services"] == []
