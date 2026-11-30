@@ -145,3 +145,16 @@ def test_finestra_pre_incidente_si_cattura_una_volta_sola(module):
 
     assert snapshot == ["pre"]
     assert state["pre_captured"] is True
+
+
+def test_update_window_finestra_piu_corta_del_campione_non_azzera_la_media(module):
+    """window_sec < sample_interval_sec non deve dare 0.0 (= "tutto ok").
+
+    Con il rapporto a 0 la finestra si svuotava e la media tornava 0.0 per
+    qualunque valore: in monitor non si sarebbe piu' fermato niente, in
+    recovery tutte le condizioni di riavvio sarebbero passate.
+    """
+    window = deque()
+
+    assert module.update_window(window, 95.0, 20, 30) == 95.0
+    assert len(window) == 1

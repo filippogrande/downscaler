@@ -124,3 +124,55 @@ def test_send_telegram_errore_rete_logga_e_non_crasha(module, monkeypatch, caplo
         module.send_telegram("ciao", {"telegram": {"enabled": True, "bot_token": "T", "chat_id": "C"}})
 
     assert "Errore invio Telegram" in caplog.text
+
+
+def test_save_state_non_muore_se_il_disco_non_scrive(module, tmp_path, monkeypatch, caplog):
+    """Un errore di scrittura non deve uccidere il giro: si logga e si prosegue.
+
+    Se `save_state` solleva, il processo esce (l'entrypoint gira con `set -e`) e
+    lo stop appena eseguito non viene registrato: il giro dopo rilegge lo stato
+    vecchio e l'health check riaccende il servizio. Loop stop/start proprio
+    quando il disco e' pieno.
+    """
+    from downscaler import state as state_mod
+
+    percorso = tmp_path / "state.json"
+    monkeypatch.setattr(module, "STATE_PATH", percorso)
+
+    def fsync_ko(_descrittore):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(state_mod.os, "fsync", fsync_ko)
+
+    module.save_state({"mode": "monitor"})
+
+    assert not percorso.exists()
+    assert "Stato NON salvato" in caplog.text
+
+
+def test_lo_stato_non_resta_a_meta(module, tmp_path, monkeypatch):
+    """Si scrive su un temporaneo e si rinomina: niente state.json troncato."""
+    percorso = tmp_path / "state.json"
+    percorso.write_text('{"mode": "monitor", "stopped_services": ["radarr"]}')
+    monkeypatch.setattr(module, "STATE_PATH", percorso)
+
+    module.save_state({"mode": "recovery"})
+
+    assert json.loads(percorso.read_text()) == {"mode": "recovery"}
+    assert list(tmp_path.iterdir()) == [percorso]  # nessun .tmp lasciato in giro
+
+
+def test_la_notifica_non_scrive_il_token_nel_log(module, monkeypatch, caplog):
+    """`str(e)` di requests contiene l'URL, e l'URL contiene il token del bot."""
+    config = {"telegram": {"enabled": True, "bot_token": "123456:SEGRETO", "chat_id": "42"}}
+
+    def post_ko(url, json, timeout):
+        messaggio = f"Max retries exceeded with url: {url}"
+        raise module.requests.ConnectionError(messaggio)
+
+    monkeypatch.setattr(module.requests, "post", post_ko)
+
+    module.send_telegram("ciao", config)
+
+    assert "Errore invio Telegram" in caplog.text
+    assert "SEGRETO" not in caplog.text
