@@ -251,7 +251,9 @@ def _restart_next_service(config: dict, services_list: list[dict], state: dict, 
 def _close_incident(config: dict, services_list: list[dict], state: dict, now: datetime, actions: Actions) -> None:
     """Chiude l'incidente: snapshot finale, report e ritorno al monitor."""
     incident_start = datetime.fromisoformat(state["incident_start"])
-    duration_min = (now - incident_start).total_seconds() / 60
+    # Al cambio d'ora la differenza tra due orari locali puo' venire negativa o
+    # sbagliata di un'ora: una durata negativa nel report non ha senso.
+    duration_min = max(0.0, (now - incident_start).total_seconds() / 60)
     num_services = len(state["incident_services"])
     snapshot_dir = actions.snapshot(config, services_list, state, now, "end")
     if snapshot_dir:
@@ -265,7 +267,13 @@ def _close_incident(config: dict, services_list: list[dict], state: dict, now: d
     state["recovery_started_at"] = None
     state["incident_start"] = None
     state["incident_services"] = []
-    state["log_capture_since"] = None
+    state["incident_dir"] = None
+    state["log_capture"] = {}
+    state["log_capture_failed"] = []
+    state["pre_captured"] = False
+    # Senza questo azzeramento un solo stop fallito escluderebbe il servizio da
+    # _stop_candidates per tutti gli incidenti successivi.
+    state["failed_stops"] = []
     actions.save(state)
     log.info("Recovery completato, tornato in monitor mode")
 
@@ -308,6 +316,10 @@ def _start_incident(config: dict, services_list: list[dict], state: dict, now: d
         return
     state["incident_start"] = now.isoformat()
     state["incident_services"] = []
+    state["incident_dir"] = None
+    state["log_capture"] = {}
+    state["log_capture_failed"] = []
+    state["pre_captured"] = False
     actions.notify("ALLARME: inizio downscale", config)
     actions.snapshot(config, services_list, state, now, "start")
     # Salva subito: lo snapshot segna l'inizio della cattura dei log. Se nessun
@@ -335,8 +347,23 @@ def _stop_candidates_services(
     if len(targets) > 1:
         log.warning(f"SUPER-STOP: fermo {len(targets)} servizi in un colpo ({', '.join(s['name'] for s in targets)})")
     results = [_stop_one(config, state, service, now, actions) for service in targets]
+    # La finestra pre-incidente si cattura DOPO il tentativo di stop: in
+    # emergenza il primo stop non deve aspettare il dump dei log di tutti i
+    # container. I log restano perche' si usa `compose stop` (non `down`).
+    _capture_pre_incident(config, services_list, state, now, actions)
     if any(results):
         _evaluate_after_stop(config, state, avg_iowait, avg_load, now, actions)
+
+
+def _capture_pre_incident(
+    config: dict, services_list: list[dict], state: dict, now: datetime, actions: Actions
+) -> None:
+    """Cattura la finestra precedente all'incidente, una volta sola."""
+    if state.get("pre_captured"):
+        return
+    actions.snapshot(config, services_list, state, now, "pre")
+    state["pre_captured"] = True
+    actions.save(state)
 
 
 def _super_stop_count(avg_iowait: float | None, avg_load: float | None, monitor: dict) -> int:
