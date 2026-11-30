@@ -45,10 +45,16 @@ def running_containers(service_names: list[str]) -> list[str]:
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=10,
         )
     except FileNotFoundError:
         log.error("CLI docker non trovata nel container: serve `apk add docker-cli`")
+        return []
+    except (subprocess.TimeoutExpired, OSError) as e:
+        # `docker ps` che non risponde e' proprio il caso in cui il server e'
+        # sotto stress: non deve far morire il giro.
+        log.error(f"`docker ps` non ha risposto: {e}")
         return []
     wanted = set(service_names)
     return [line.strip() for line in ps.stdout.splitlines() if line.strip() in wanted]
@@ -86,7 +92,22 @@ def stop_service(service: dict, is_running: Callable[[dict], bool] | None = None
         log.info(f"[dry-run] STOP: {service['name']} -> {' '.join(cmd)}")
         return True
     log.info(f"STOP: {service['name']} -> {' '.join(cmd)}")
-    result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+    try:
+        result = subprocess.run(
+            cmd, check=False, capture_output=True, text=True, errors="replace", timeout=120
+        )
+    except subprocess.TimeoutExpired:
+        # Il timeout puo' capitare DOPO che il container si e' fermato: lo stato
+        # reale vale piu' dell'exit code.
+        log.warning(f"STOP {service['name']}: docker compose non risponde entro 120s, verifico lo stato")
+        if not check(service):
+            log.info(f"OK {service['name']} spento comunque")
+            return True
+        log.error(f"{service['name']} ancora attivo dopo il timeout")
+        return False
+    except OSError as e:
+        log.error(f"Errore stop {service['name']}: {e}")
+        return False
     if result.returncode != 0:
         log.error(f"Errore stop {service['name']}: {result.stderr}")
         return False
@@ -111,7 +132,13 @@ def start_service(service: dict) -> bool:
         log.info(f"[dry-run] START: {service['name']} -> {' '.join(cmd)}")
         return True
     log.info(f"START: {service['name']} -> {' '.join(cmd)}")
-    result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+    try:
+        result = subprocess.run(
+            cmd, check=False, capture_output=True, text=True, errors="replace", timeout=120
+        )
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log.error(f"Errore start {service['name']}: {e}")
+        return False
     if result.returncode == 0:
         log.info(f"OK {service['name']} riavviato")
         return True
@@ -125,7 +152,13 @@ def start_service(service: dict) -> bool:
 def _recreate_service(service: dict) -> bool:
     """Ripiego: ricrea il container con `docker compose up -d`."""
     cmd = _compose_cmd(service) + ["up", "-d"]
-    result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+    try:
+        result = subprocess.run(
+            cmd, check=False, capture_output=True, text=True, errors="replace", timeout=120
+        )
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log.error(f"Errore start {service['name']}: {e}")
+        return False
     if result.returncode != 0:
         log.error(f"Errore start {service['name']}: {result.stderr}")
         return False

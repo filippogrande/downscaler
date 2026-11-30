@@ -83,6 +83,9 @@ DEFAULTS = {
         # nuove fino alla fine dell'incidente.
         "pre_incident_min": 10,
         "pre_incident_lines": 10,
+        # Tetto per container a ogni giro di cattura: un servizio in loop di
+        # errori non deve far crescere il file senza controllo.
+        "log_max_lines": 2000,
     },
     "retention": {
         "enabled": True,
