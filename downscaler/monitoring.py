@@ -11,7 +11,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import requests
@@ -29,7 +29,9 @@ log = config_mod.log
 class Actions:
     """Effetti collaterali del ciclo, iniettati da emergency-stop."""
 
-    save: Callable[[dict], None]
+    # `False` = scrittura fallita (None/True = ok): serve a _stop_one per non
+    # fermare un servizio che poi nessuno saprebbe di aver fermato.
+    save: Callable[[dict], bool | None]
     notify: Callable[[str, dict], None]
     stop: Callable[[dict], bool]
     start: Callable[[dict], bool]
@@ -257,9 +259,11 @@ def _restart_next_service(
     if actions.start(service):
         state["stopped_services"].pop()
         if actions.kuma is not None:
-            # I monitor restano silenziati ancora resume_delay_sec: il timer sta
-            # nello stato, non in uno sleep (ogni giro e' un processo nuovo).
-            actions.kuma.schedule_resume(service_name, now)
+            # Il timer sta nello stato, non in uno sleep. La scadenza parte da
+            # DOPO il `time.sleep(restart_delay)` qui sotto (e il loop ne dorme
+            # altri 60): con `now + delay` sarebbe gia' scaduta al primo giro
+            # utile, e il monitor resterebbe silenziato restart_delay in piu'.
+            actions.kuma.schedule_resume(service_name, now + timedelta(seconds=restart_delay))
         actions.save(state)
         time.sleep(restart_delay)
         return
@@ -412,10 +416,15 @@ def _stop_one(config: dict, state: dict, service: dict, now: datetime, actions: 
     log.info(f"Tentativo stop: {service['name']}")
     if actions.kuma is not None:
         actions.kuma.open_for_service(service, now)
-        # `maintenance_id` deve stare su disco PRIMA dello stop: lo stop puo'
-        # durare 120s piu' 5s di attesa, e se il processo muore in quel tratto
-        # la finestra resterebbe aperta in Kuma senza che nessuno lo sappia.
-        actions.save(state)
+        # `maintenance_id` deve stare su disco PRIMA dello stop: se il processo
+        # muore in quel tratto la finestra resterebbe aperta in Kuma senza che
+        # nessuno lo sappia. Se non si riesce a scrivere lo stato (disco pieno)
+        # lo stop si ANNULLA: un servizio fermo che nessuno ricorda e' peggio di
+        # uno in piu' acceso.
+        if actions.save(state) is False:
+            log.error(f"Stato non salvato: annullo lo stop di {service['name']} (finestra Kuma orfana)")
+            actions.kuma.release(service["name"], "stato non salvato")
+            return False
     if not actions.stop(service):
         log.error(f"Stop {service['name']} fallito, il prossimo giro provaro' il successivo")
         if actions.kuma is not None:
