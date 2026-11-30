@@ -35,10 +35,10 @@ kuma:
   # connessione a Kuma, nessuna finestra.
   enabled: false
   url: "http://10.0.0.5:3001"
-  username: "admin"
-  # Vuota = la password si legge da KUMA_PASSWORD (env del container):
-  # il file di config del server non sta nel repo, ma un segreto in un file
-  # e' comunque peggio di una variabile d'ambiente.
+  # Credenziali: VUOTE nel repo, si leggono da KUMA_USERNAME e KUMA_PASSWORD
+  # (env del container). Un nome utente in chiaro in un file committato e' una
+  # indicazione gratis per chi prova a entrare.
+  username: ""
   password: ""
   timeout_sec: 10                 # timeout di connessione e delle chiamate socket.io
   resume_delay_sec: 60            # attesa fra `compose start` e riapertura dei monitor
