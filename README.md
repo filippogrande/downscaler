@@ -4,6 +4,11 @@ Sistema di salvataggio/paracadute per il home-lab: quando il server soffre
 (iowait o load troppo alti), spegne automaticamente i servizi non critici in
 ordine di priorita', poi li riaccende gradualmente dopo 5 minuti di calma.
 
+Prima di fermare un servizio apre una finestra di manutenzione in Uptime Kuma
+sui **soli** monitor elencati in `kuma_monitors` nel suo file di servizio, e la
+chiude quando il servizio torna su: gli altri servizi continuano a monitorare e
+a notificare. Dettagli in `docs/CONFIGURATION.md` (sezione `kuma`).
+
 - Stack: Python 3.12+, PyYAML, requests; container Alpine
 - Immagine: `filippogrande/downscaler:latest` (buildata da GitHub Actions)
 - Test: `pytest --tb=short -q`
@@ -43,7 +48,7 @@ mano (`DRY_RUN=false`). Ogni modifica va fatta su entrambi.
 | Cartella | Contenuto |
 |---|---|
 | `emergency-stop.py` | entry point: `main()`, argomenti, wrapper |
-| `downscaler/` | la logica: config, servizi, monitoring, docker, stato, incidenti |
+| `downscaler/` | la logica: config, servizi, monitoring, docker, stato, incidenti, kuma |
 | `tests/` | test, un file per modulo |
 | `examples/services/` | un file di servizio d'esempio per servizio del server |
 | `docs/` | la documentazione (mappa, architettura, operazioni) |
