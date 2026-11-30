@@ -37,7 +37,7 @@ log = config_mod.log
 
 # Messaggio di errore: una costante, non una stringa dentro il `raise` (EM101).
 # Nome senza "password" nel nome: bandit lo leggerebbe come segreto hardcoded.
-CREDENZIALI_ASSENTI = "password mancante (kuma.password o KUMA_PASSWORD)"
+CREDENZIALI_ASSENTI = "credenziali mancanti (kuma.username/password o KUMA_USERNAME/KUMA_PASSWORD)"
 
 # Come Kuma puo' mancare: connessione/login falliti (UptimeKumaException),
 # chiamata in timeout, socket caduto, rete. In quel caso il giro prosegue senza
@@ -51,16 +51,17 @@ def connect_kuma(config: dict) -> UptimeKumaApi:
 
     La API key del UI non serve qui: l'API di scrittura e' socket.io e vuole
     utente + password (quella chiave vale solo per `/metrics`).
-    La password si legge dal config o, se vuota, da `KUMA_PASSWORD`: cosi' non
-    serve scriverla in un file che si committa.
+    Nome utente e password si leggono dal config o, se vuote, da `KUMA_USERNAME`
+    e `KUMA_PASSWORD`: nessuna credenziale va in un file che si committa.
     """
     kuma = config["kuma"]
+    username = kuma.get("username") or os.environ.get("KUMA_USERNAME", "")
     password = kuma.get("password") or os.environ.get("KUMA_PASSWORD", "")
-    if not password:
+    if not username or not password:
         raise UptimeKumaException(CREDENZIALI_ASSENTI)
     api = UptimeKumaApi(kuma["url"], timeout=float(kuma.get("timeout_sec", 10)))
     try:
-        api.login(kuma.get("username", ""), password)
+        api.login(username, password)
     except KUMA_ERRORS:
         api.disconnect()
         raise
