@@ -107,7 +107,7 @@ DEFAULTS = {
         "enabled": True,
         "log_days": 30,
         "incident_days": 30,
-        # Tetto complessivo (log del downscaler + cartelle incidente). 0 = nessun tetto.
+        # Tetto complessivo (log del downscaler + cartelle incidente). Nessun tetto con 0.
         "max_total_mb": 2048,
     },
 }
@@ -172,13 +172,21 @@ NETWORK_ERRORS = (
 
 
 def _merge_defaults(config: dict) -> dict:
-    """Rende il config tollerante alle chiavi mancanti (unione con DEFAULTS)."""
+    """Rende il config tollerante alle chiavi mancanti (unione con DEFAULTS).
+
+    Una sezione scritta ma vuota (`monitor:` senza valori) NON sostituisce il
+    default: diventerebbe `None` e ogni accesso successivo solleva TypeError,
+    cioe' il container va in restart loop proprio per un config incompleto.
+    """
     merged = {section: dict(values) for section, values in DEFAULTS.items()}
-    for section, values in config.items():
-        if isinstance(values, dict) and section in merged:
-            merged[section].update(values)
-        else:
-            merged[section] = values
+    for section, values in (config or {}).items():
+        if section in merged:
+            if isinstance(values, dict):
+                merged[section].update(values)
+            else:
+                log.warning(f"Config: la sezione {section!r} non e' un mapping, uso i default")
+            continue
+        merged[section] = values
     return merged
 
 
