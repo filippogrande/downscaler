@@ -265,6 +265,7 @@ def _close_incident(config: dict, services_list: list[dict], state: dict, now: d
     state["recovery_started_at"] = None
     state["incident_start"] = None
     state["incident_services"] = []
+    state["log_capture_since"] = None
     actions.save(state)
     log.info("Recovery completato, tornato in monitor mode")
 
@@ -302,6 +303,11 @@ def _start_incident(config: dict, services_list: list[dict], state: dict, now: d
     state["incident_services"] = []
     actions.notify("ALLARME: inizio downscale", config)
     actions.snapshot(config, services_list, state, now, "start")
+    # Salva subito: lo snapshot segna l'inizio della cattura dei log. Se nessun
+    # candidato viene fermato (e quindi nessun _stop_one salva), senza questo
+    # salvataggio il giro successivo ripartirebbe da zero e aprirebbe una
+    # seconda cartella d'incidente.
+    actions.save(state)
 
 
 def _stop_candidates_services(
