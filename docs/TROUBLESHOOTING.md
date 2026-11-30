@@ -79,7 +79,8 @@ riparte da zero. Il caso e' nel log del downscaler:
 3. Il nome contiene una data? Solo `emergency-stop-YYYY-MM-DD.log` e
    `incidents/YYYY-MM-DD_HH-MM-SS/` sono candidati: un file rinominato a mano
    senza data non viene mai toccato (voluto).
-4. Il totale e' sotto `max_total_mb`? Il tetto cancella solo cio' che eccede.
+4. Il totale e' sotto `max_total_mb`? Il tetto cancella solo cio' che eccede,
+   e non tocca mai il log del giorno ne' la cartella dell'incidente in corso.
 5. La soglia e' in giorni interi: un file di 29 giorni e 23 ore resta.
 
 ## Un incidente ha due cartelle con timestamp diversi
@@ -88,6 +89,16 @@ Non deve succedere: la cartella e' una sola, con la data d'**inizio**, e la
 chiusura scrive nella stessa. Se ne trovi due, lo stato non e' stato salvato
 tra un giro e l'altro (`log_capture_since`/`incident_start` in `state.json`):
 controlla che il volume `state` sia montato e scrivibile.
+
+## Un incidente si chiude senza aver fermato niente
+
+Succede quando nessuno stop va a buon fine (docker che risponde con errore, o
+container ancora attivo dopo lo stop): i nomi finiscono in `failed_stops`,
+`_stop_candidates` resta vuoto e, appena le metriche rientrano, l'incidente
+viene chiuso con `servizi fermati: 0`. E' voluto: senza quella chiusura
+`incident_start` resterebbe valorizzato per sempre e la cattura dei log
+continuerebbe a ogni giro. Il perche' degli stop falliti e' nel log del
+downscaler (`Errore stop ...` / `ancora attivo dopo stop`).
 
 ## Il recovery non riavvia niente
 

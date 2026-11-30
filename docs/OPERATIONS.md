@@ -115,16 +115,21 @@ find /mnt/applicazioni/yml/docker/emergency-stop/incidents -maxdepth 1 -type d -
 
 ```
 incidents/<timestamp>/
-  ├── <container>.log     <- pre-incidente (pre_incident_min) + tutto l'incidente
-  ├── metrics.json        <- iowait/load all'inizio e alla fine
+  ├── <container>.log     <- pre-incidente (pre_incident_min) + tutto l'incidente, con timestamp
+  ├── metrics.json        <- lista dei campioni: inizio e fine (iowait/load)
   └── summary.txt         <- durata, servizi fermati, container catturati
 ```
 
 I `.log` contengono, per ogni container, la finestra di `pre_incident_min`
 minuti prima dell'inizio e poi tutte le righe prodotte fino alla chiusura
 dell'incidente: e' li' che si vede cosa stava facendo il servizio quando il
-server ha iniziato a soffrire. `metrics.json` per l'andamento, `summary.txt`
-per il riepilogo.
+server ha iniziato a soffrire. Ogni riga porta il timestamp di docker, quindi
+si correla con `logs/emergency-stop-YYYY-MM-DD.log`.
 
 Una riga `[cattura fallita: ...]` dentro un `.log` significa che `docker logs`
-non ha risposto per quel container: il motivo e' scritto li'.
+non ha risposto per quel container in quel giro: il motivo e' scritto li' e
+quel tratto non viene riletto.
+
+Se un servizio scrive moltissimo, la cattura di un singolo giro si ferma a
+`incidents.log_max_lines` righe (default 2000) e nel log compare
+`Cattura <container>: troncata a N righe in questo giro`.
