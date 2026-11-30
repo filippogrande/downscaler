@@ -11,7 +11,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 import requests
@@ -259,11 +259,11 @@ def _restart_next_service(
     if actions.start(service):
         state["stopped_services"].pop()
         if actions.kuma is not None:
-            # Il timer sta nello stato, non in uno sleep. La scadenza parte da
-            # DOPO il `time.sleep(restart_delay)` qui sotto (e il loop ne dorme
-            # altri 60): con `now + delay` sarebbe gia' scaduta al primo giro
-            # utile, e il monitor resterebbe silenziato restart_delay in piu'.
-            actions.kuma.schedule_resume(service_name, now + timedelta(seconds=restart_delay))
+            # Il timer sta nello stato, non in uno sleep: la scadenza e'
+            # `start + resume_delay_sec` e la riapertura la fa il primo giro che
+            # la trova passata (qui sotto il giro dorme `restart_delay`, quindi
+            # il primo reconcile utile cade comunque dopo).
+            actions.kuma.schedule_resume(service_name, now)
         actions.save(state)
         time.sleep(restart_delay)
         return
@@ -272,6 +272,10 @@ def _restart_next_service(
         # Start fallito: il servizio e' giu' davvero, l'alert deve poter partire
         # subito, senza aspettare il delay.
         actions.kuma.release(service_name, "start fallito")
+        # Il release cambia il pending in memoria: senza salvataggio il giro
+        # successivo ricarica dal disco l'elenco vecchio e RISILENZIA il monitor
+        # di un servizio che e' giu'.
+        actions.save(state)
     time.sleep(restart_delay)
 
 
