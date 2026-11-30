@@ -101,20 +101,24 @@ def _window(state: dict) -> dict:
 def _sanitize_pending(window: dict) -> None:
     """Scarta le voci di `pending` inutilizzabili e completa le chiavi.
 
-    Uno stato manomesso (`{"jellyfin": null}`, `monitor_ids` assente) faceva
-    AttributeError/KeyError a meta' riconciliazione. Scartare la voce riapre
-    quei monitor: il verso sicuro, perche' un alert in piu' e' meglio di un
-    monitor muto per sempre.
+    Uno stato manomesso (`{"jellyfin": null}`, `monitor_ids` assente o con un
+    `None` dentro) faceva AttributeError/TypeError a meta' riconciliazione, e
+    il giro moriva a ogni esecuzione perche' lo stato non veniva mai riscritto
+    pulito. Scartare una voce riapre quei monitor: il verso sicuro, perche' un
+    alert in piu' e' meglio di un monitor muto per sempre.
     """
-    pending = {
-        name: entry
-        for name, entry in window["pending"].items()
-        if isinstance(entry, dict) and isinstance(entry.get("monitor_ids"), list)
-    }
-    if len(pending) != len(window["pending"]):
-        log.error("Kuma: voci di pending illeggibili nello stato, le scarto")
-        window["pending"] = pending
-    for entry in window["pending"].values():
+    for name, entry in list(window["pending"].items()):
+        ids = entry.get("monitor_ids") if isinstance(entry, dict) else None
+        if not isinstance(ids, list):
+            log.error(f"Kuma: voce di pending illeggibile ({name}), la scarto")
+            window["pending"].pop(name)
+            continue
+        # Gli id devono essere interi: con un `None` o una stringa nella lista,
+        # `sorted()` in _silenced_ids solleva TypeError e il giro muore.
+        validi = [monitor_id for monitor_id in ids if isinstance(monitor_id, int)]
+        if len(validi) != len(ids):
+            log.error(f"Kuma: id di monitor illeggibili per {name}, li scarto")
+            entry["monitor_ids"] = validi
         entry.setdefault("resume_at", None)
         entry.setdefault("monitors", [])
 
