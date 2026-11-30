@@ -7,7 +7,7 @@ def test_running_containers_confronto_esatto(module, monkeypatch):
     """Il vecchio 'name=X' matchava per sottostringa: sonarr matchava anche sonarr-anime.
 
     Nota: prowlarr e prowlarr_flaresolverr sono nello STESSO compose, quindi
-    'docker compose down' li ferma insieme (comportamento voluto). Il matching
+    'docker compose stop' li ferma insieme (comportamento voluto). Il matching
     dei nomi resta esatto: flaresolverr non si ferma da solo.
     """
     nomi = "sonarr\nsonarr-anime\nprowlarr\nprowlarr_flaresolverr\nsuwayomi-nsfw\n"
@@ -99,7 +99,8 @@ def test_stop_service_ok(module, monkeypatch, servizio):
     assert module.stop_service(servizio("radarr")) is True
 
     assert comandi[0][:4] == ["docker", "compose", "-f", "/x/docker-compose.yml"]
-    assert comandi[0][-1] == "down"
+    # `stop`, non `down`: `down` distrugge il container e con lui il suo log.
+    assert comandi[0][-1] == "stop"
 
 
 def test_stop_service_errore_restituisce_false(module, monkeypatch, servizio):
@@ -147,7 +148,27 @@ def test_start_service_ok(module, monkeypatch, servizio):
 
     assert module.start_service(servizio("radarr")) is True
 
-    assert comandi[0][-2:] == ["up", "-d"]
+    # `start`, non `up -d`: riusa il container esistente (e i suoi log).
+    assert comandi[0][-1] == "start"
+
+
+def test_start_service_ripiega_su_up_d_se_start_fallisce(module, monkeypatch, servizio):
+    """Container rimosso o immagine sparita: `start` fallisce, si ricrea con `up -d`."""
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    comandi = []
+
+    def fake_run(*args, **kwargs):
+        comandi.append(args[0])
+        if args[0][-1] == "start":
+            return SimpleNamespace(returncode=1, stdout="", stderr="no such container")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    assert module.start_service(servizio("radarr")) is True
+
+    assert comandi[0][-1] == "start"
+    assert comandi[1][-2:] == ["up", "-d"]
 
 
 def test_start_service_errore_restituisce_false(module, monkeypatch, servizio):
