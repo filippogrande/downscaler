@@ -21,12 +21,12 @@ Dentro il container (mount dal compose):
   config:   /app/config.yaml
   servizi:  /app/services/<nome>.yaml
   stato:    /app/state/state.json
-  log:      /app/logs/emergency-stop.log
+  log:      /app/logs/emergency-stop-YYYY-MM-DD.log (un file per giorno)
 
 Sulla macchina host:
   compose:  /mnt/applicazioni/yml/docker/emergency-stop/docker-compose.yml
   servizi:  /mnt/applicazioni/yml/docker/emergency-stop/services/*.yaml
-  log:      /var/log/emergency-stop.log
+  log:      /mnt/applicazioni/yml/docker/emergency-stop/logs/emergency-stop-YYYY-MM-DD.log
   incidenti: /mnt/applicazioni/yml/docker/emergency-stop/incidents/<timestamp>/
 
 Modalita': --validate controlla la config, --dry-run mostra cosa farebbe
@@ -61,7 +61,7 @@ import types
 import requests  # noqa: F401
 
 from downscaler import config as config_mod
-from downscaler import docker_ops, monitoring, services
+from downscaler import docker_ops, monitoring, retention, services
 from downscaler.config import CONFIG_PATH, SERVICES_DIR, STATE_PATH, _merge_defaults, _normalize_state
 # I test leggono module.DEFAULTS: il nome deve esistere in questo modulo.
 from downscaler.config import DEFAULTS  # noqa: F401
@@ -70,6 +70,7 @@ from downscaler.docker_ops import start_service, stop_service as _docker_stop_se
 # I test chiamano module._which: il nome deve esistere in questo modulo.
 from downscaler.docker_ops import _which  # noqa: F401
 from downscaler.incidents import (
+    capture_incident_logs as _capture_incident_logs,
     collect_incident_snapshot as _collect_incident_snapshot,
     send_incident_report as _send_incident_report,
 )
@@ -170,6 +171,37 @@ def send_incident_report(snapshot_dir: Path, state: dict, config: dict) -> None:
     _send_incident_report(snapshot_dir, state, config, notify_fn=send_telegram)
 
 
+def capture_incident_logs(config: dict, services_list: list[dict], state: dict, now: datetime) -> None:
+    """Cattura le righe nuove dei log durante l'incidente (wrapper iniettato)."""
+    _capture_incident_logs(config, services_list, state, now)
+
+
+def cleanup_logs(config: dict, now: datetime) -> None:
+    """Retention: cancella i log oltre le soglie (in dry-run elenca soltanto)."""
+    removed = retention.cleanup(config, now, dry_run=config_mod.DRY_RUN)
+    if removed:
+        azione = "da rimuovere" if config_mod.DRY_RUN else "rimossi"
+        log.info(f"Retention: {len(removed)} elementi {azione}")
+
+
+def _capture_logs_if_incident(
+    config: dict,
+    services_list: list[dict],
+    state: dict,
+    now: datetime,
+    actions: Actions,
+) -> None:
+    """Durante un incidente appende le righe nuove e salva il marker di cattura.
+
+    Il marker va salvato subito: il processo successivo riparte da li', e senza
+    salvataggio rileggerebbe la stessa finestra a ogni giro (righe duplicate).
+    """
+    if not state["incident_start"] or config_mod.DRY_RUN:
+        return
+    capture_incident_logs(config, services_list, state, now)
+    actions.save(state)
+
+
 def check_service_files(services_list: list[dict], config: dict) -> bool:
     """Valida i file di servizio (wrapper iniettato: running_check e metrics_fn).
 
@@ -247,6 +279,10 @@ def main() -> None:
     if config_mod.DRY_RUN:
         log.info("=== DRY-RUN: nessuna azione reale verra' eseguita ===")
 
+    # Retention: prima di tutto il resto, cosi' gira anche se le metriche non
+    # si leggono (il giro viene saltato dopo) e non dipende da nessuno stato.
+    cleanup_logs(config, datetime.now())
+
     health_check(services_list, state)
     actions = _build_actions()
     sampled = monitoring.sample_metrics(config, state, args.simulate_iowait, args.simulate_load)
@@ -260,6 +296,7 @@ def main() -> None:
     _log_metrics(config, iowait_val, avg_iowait, load_val, avg_load)
 
     now = datetime.now()
+    _capture_logs_if_incident(config, services_list, state, now, actions)
     if state["mode"] == "recovery":
         monitoring.handle_recovery(config, services_list, state, avg_iowait, avg_load, now, actions)
     else:
