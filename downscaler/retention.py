@@ -26,7 +26,9 @@ from downscaler import config as config_mod
 
 log = config_mod.log
 
-DEFAULT_INCIDENTS_DIR = "/app/incidents"
+# Stesso valore dei DEFAULTS di config.py e di incidents.py: due default
+# diversi per la stessa cartella significherebbero file in un path effimero.
+DEFAULT_INCIDENTS_DIR = "/mnt/applicazioni/yml/docker/emergency-stop/incidents"
 DEFAULT_DAYS = 30
 _MB = 1024 * 1024
 
@@ -177,7 +179,7 @@ def cleanup(config: dict, now: datetime, dry_run: bool = False, keep: tuple[Path
     retention = config.get("retention") or {}
     if not retention.get("enabled", True):
         return []
-    incidents_dir = Path((config.get("incidents") or {}).get("dir", DEFAULT_INCIDENTS_DIR))
+    incidents_dir = Path((config.get("incidents") or {}).get("dir") or DEFAULT_INCIDENTS_DIR)
     reference = _naive(now)
     intoccabili = {Path(path) for path in keep}
     items = _collect(config_mod.LOG_DIR, _log_when, retention.get("log_days", DEFAULT_DAYS))
