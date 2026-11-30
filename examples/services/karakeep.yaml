@@ -5,6 +5,8 @@ service_name:
   - karakeep-meilisearch
   - karakeep-web
   - karakeep-chrome
+kuma_monitors:
+  - karakeep
 can_stop: true
 can_restart: true
 one_shot: false

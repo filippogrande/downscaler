@@ -16,17 +16,22 @@ Logica:
 5. Recovery graduale: un servizio ogni restart_delay, solo a metriche calate
 6. Notifiche Telegram: inizio downscale, inizio recovery, fine incidente
 7. Snapshot incidente: log e metriche salvati su disco per analisi post-incidente
+8. Uptime Kuma: prima di ogni stop si apre una finestra di manutenzione sui
+   soli monitor elencati in `kuma_monitors` del servizio; si chiude dopo il
+   riavvio (attesa `kuma.resume_delay_sec`) o subito se lo stop/lo start
+   fallisce. La riconciliazione di ogni giro chiude solo le finestre aperte
+   dal downscaler: una pausa messa a mano dall'utente non si tocca mai.
 
 Dentro il container (mount dal compose):
   config:   /app/config.yaml
   servizi:  /app/services/<nome>.yaml
   stato:    /app/state/state.json
-  log:      /app/logs/emergency-stop.log
+  log:      /app/logs/emergency-stop-YYYY-MM-DD.log (un file per giorno)
 
 Sulla macchina host:
   compose:  /mnt/applicazioni/yml/docker/emergency-stop/docker-compose.yml
   servizi:  /mnt/applicazioni/yml/docker/emergency-stop/services/*.yaml
-  log:      /var/log/emergency-stop.log
+  log:      /mnt/applicazioni/yml/docker/emergency-stop/logs/emergency-stop-YYYY-MM-DD.log
   incidenti: /mnt/applicazioni/yml/docker/emergency-stop/incidents/<timestamp>/
 
 Modalita': --validate controlla la config, --dry-run mostra cosa farebbe
@@ -42,12 +47,9 @@ from __future__ import annotations
 import argparse
 import sys
 from datetime import datetime
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import yaml
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # I test patchano MODULE.subprocess.run e MODULE.time.sleep (oggetti stdlib
 # condivisi): i nomi devono esistere in questo modulo anche se il codice non
@@ -61,8 +63,9 @@ import types
 import requests  # noqa: F401
 
 from downscaler import config as config_mod
-from downscaler import docker_ops, monitoring, services
+from downscaler import docker_ops, monitoring, retention, services
 from downscaler.config import CONFIG_PATH, SERVICES_DIR, STATE_PATH, _merge_defaults, _normalize_state
+from downscaler.config import daily_log_path
 # I test leggono module.DEFAULTS: il nome deve esistere in questo modulo.
 from downscaler.config import DEFAULTS  # noqa: F401
 from downscaler.docker_ops import is_service_running as _docker_is_service_running
@@ -70,7 +73,9 @@ from downscaler.docker_ops import start_service, stop_service as _docker_stop_se
 # I test chiamano module._which: il nome deve esistere in questo modulo.
 from downscaler.docker_ops import _which  # noqa: F401
 from downscaler.incidents import (
+    capture_incident_logs as _capture_incident_logs,
     collect_incident_snapshot as _collect_incident_snapshot,
+    incident_dir as _incident_dir,
     send_incident_report as _send_incident_report,
 )
 from downscaler.monitoring import (
@@ -79,6 +84,7 @@ from downscaler.monitoring import (
     get_glances_metrics,
     health_check as _monitoring_health_check,
 )
+from downscaler.kuma import KumaWindow
 # I test chiamano module.update_window: il nome deve esistere nel namespace di
 # questo modulo anche se il codice non lo usa.
 from downscaler.monitoring import update_window  # noqa: F401
@@ -138,9 +144,14 @@ def load_state() -> dict:
     return _load_state(STATE_PATH)
 
 
-def save_state(state: dict) -> None:
-    """Salva lo stato su STATE_PATH di questo modulo (patchabile dai test)."""
-    _save_state(state, STATE_PATH)
+def save_state(state: dict) -> bool:
+    """Salva lo stato su STATE_PATH e dice se ha scritto (patchabile dai test).
+
+    Il valore di ritorno non e' decorativo: `_stop_one` annulla lo stop di un
+    servizio se lo stato non si e' scritto, perche' altrimenti la finestra di
+    manutenzione resterebbe aperta in Kuma senza che nessuno lo sappia.
+    """
+    return _save_state(state, STATE_PATH)
 
 
 def health_check(services_list: list[dict], state: dict) -> None:
@@ -170,6 +181,56 @@ def send_incident_report(snapshot_dir: Path, state: dict, config: dict) -> None:
     _send_incident_report(snapshot_dir, state, config, notify_fn=send_telegram)
 
 
+def capture_incident_logs(config: dict, services_list: list[dict], state: dict, now: datetime) -> None:
+    """Cattura le righe nuove dei log durante l'incidente (wrapper iniettato)."""
+    _capture_incident_logs(config, services_list, state, now)
+
+
+def _active_paths(config: dict, state: dict) -> tuple[Path, ...]:
+    """Path aperti in scrittura adesso: la retention non deve mai toccarli."""
+    paths = [daily_log_path()]
+    # La cartella scelta all'apertura e' quella vera: ricostruirla dalla data
+    # sbaglierebbe quando il nome ha un suffisso (collisione all'ora solare).
+    salvata = state.get("incident_dir")
+    if salvata:
+        paths.append(Path(salvata))
+        return tuple(paths)
+    raw = state.get("incident_start")
+    if raw:
+        try:
+            paths.append(_incident_dir(config, datetime.fromisoformat(raw)))
+        except ValueError:
+            log.error(f"incident_start illeggibile ({raw!r}): nessuna cartella attiva da proteggere")
+    return tuple(paths)
+
+
+def cleanup_logs(config: dict, state: dict, now: datetime) -> None:
+    """Retention: cancella i log oltre le soglie (in dry-run elenca soltanto)."""
+    keep = _active_paths(config, state)
+    removed = retention.cleanup(config, now, dry_run=config_mod.DRY_RUN, keep=keep)
+    if removed:
+        azione = "da rimuovere" if config_mod.DRY_RUN else "rimossi"
+        log.info(f"Retention: {len(removed)} elementi {azione}")
+
+
+def _capture_logs_if_incident(
+    config: dict,
+    services_list: list[dict],
+    state: dict,
+    now: datetime,
+    actions: Actions,
+) -> None:
+    """Durante un incidente appende le righe nuove e salva il marker di cattura.
+
+    Il marker va salvato subito: il processo successivo riparte da li', e senza
+    salvataggio rileggerebbe la stessa finestra a ogni giro (righe duplicate).
+    """
+    if not state["incident_start"] or config_mod.DRY_RUN:
+        return
+    capture_incident_logs(config, services_list, state, now)
+    actions.save(state)
+
+
 def check_service_files(services_list: list[dict], config: dict) -> bool:
     """Valida i file di servizio (wrapper iniettato: running_check e metrics_fn).
 
@@ -189,7 +250,7 @@ def check_service_files(services_list: list[dict], config: dict) -> bool:
 check_service_files.selftest = False
 
 
-def _build_actions() -> Actions:
+def _build_actions(kuma: KumaWindow | None = None) -> Actions:
     """Effetti collaterali del ciclo, risolti nel namespace di questo modulo."""
     return Actions(
         save=save_state,
@@ -199,6 +260,7 @@ def _build_actions() -> Actions:
         snapshot=collect_incident_snapshot,
         report=send_incident_report,
         sample=get_glances_metrics,
+        kuma=kuma,
     )
 
 
@@ -246,9 +308,40 @@ def main() -> None:
     state = _normalize_state(load_state())
     if config_mod.DRY_RUN:
         log.info("=== DRY-RUN: nessuna azione reale verra' eseguita ===")
+    kuma = make_kuma_window(config, state)
+    try:
+        _cycle(config, services_list, state, args, kuma)
+    finally:
+        # La connessione socket.io va chiusa a mano, e ogni giro e' un processo
+        # nuovo: senza questa chiusura il processo non esce.
+        kuma.close()
+
+
+def make_kuma_window(config: dict, state: dict) -> KumaWindow:
+    """La finestra Kuma del giro. Wrapper: i test la sostituiscono con un finto."""
+    return KumaWindow(config, state)
+
+
+def _cycle(
+    config: dict, services_list: list[dict], state: dict, args: argparse.Namespace, kuma: KumaWindow
+) -> None:
+    """Il corpo di un giro: retention, health check, riconciliazione, decisione."""
+    # Retention: prima di tutto il resto, cosi' gira anche se le metriche non
+    # si leggono (il giro viene saltato dopo). Non tocca il log del giorno ne'
+    # la cartella dell'incidente in corso (aperti in scrittura).
+    cleanup_logs(config, state, datetime.now())
 
     health_check(services_list, state)
-    actions = _build_actions()
+    actions = _build_actions(kuma)
+    now = datetime.now()
+    # Riconciliazione Kuma PRIMA delle metriche: le finestre scadute e quelle
+    # orfane vanno chiuse anche quando Glances non risponde, che e' proprio il
+    # caso in cui il server e' sotto stress.
+    kuma.reconcile(now)
+    # Cattura PRIMA delle metriche: se Glances non risponde il giro finisce
+    # qui sotto, e la cattura dei log non deve fermarsi proprio quando il
+    # server e' sotto stress (che e' il caso in cui serve).
+    _capture_logs_if_incident(config, services_list, state, now, actions)
     sampled = monitoring.sample_metrics(config, state, args.simulate_iowait, args.simulate_load)
     if sampled is None:
         # Metriche non leggibili: non decidere nulla. Tornare 0.0 qui
@@ -259,7 +352,6 @@ def main() -> None:
     actions.save(state)
     _log_metrics(config, iowait_val, avg_iowait, load_val, avg_load)
 
-    now = datetime.now()
     if state["mode"] == "recovery":
         monitoring.handle_recovery(config, services_list, state, avg_iowait, avg_load, now, actions)
     else:

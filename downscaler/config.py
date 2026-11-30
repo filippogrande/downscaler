@@ -11,24 +11,37 @@ import json
 import logging
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 import requests
 import yaml
 
-# ─── Path ──────────────────────────────────────────────────────────────
+# --- Path ------------------------------------------------
 #
 # I path si leggono da env perche' _setup_logging() gira a import: i test
-# impostano EMERGENCY_STOP_LOG_PATH prima di caricare questo modulo.
+# impostano EMERGENCY_STOP_LOG_DIR prima di caricare questo modulo.
 CONFIG_PATH = Path(os.environ.get("EMERGENCY_STOP_CONFIG", "/app/config.yaml"))
 SERVICES_DIR = Path(os.environ.get("EMERGENCY_STOP_SERVICES", "/app/services"))
 STATE_PATH = Path(os.environ.get("EMERGENCY_STOP_STATE", "/app/state/state.json"))
-LOG_PATH = Path(os.environ.get("EMERGENCY_STOP_LOG", "/app/logs/emergency-stop.log"))
+
+# Il log e' UN FILE PER GIORNO dentro questa directory: la data sta nel nome,
+# cosi' la retention la legge dal nome (non dal mtime) e non c'e' nulla da
+# ruotare. Il compose monta la DIRECTORY, mai il singolo file: rinominare un
+# file bind-montato lo sgancia dal mount e le scritture successive finiscono
+# dentro il container.
+LOG_DIR = Path(os.environ.get("EMERGENCY_STOP_LOG_DIR", "/app/logs"))
+LOG_PREFIX = "emergency-stop"
 
 DEFAULT_COMPOSE_FILE = "docker-compose.yml"
 DEFAULT_PRIORITY = 100
 
-# ─── Default di configurazione ─────────────────────────────────────────
+
+def daily_log_path(day: date | None = None) -> Path:
+    """Path del log del giorno: `emergency-stop-YYYY-MM-DD.log`."""
+    return LOG_DIR / f"{LOG_PREFIX}-{(day or date.today()).isoformat()}.log"
+
+# --- Default di configurazione -----------------------------
 #
 # Un config vecchio (manca una chiave aggiunta dopo) non deve far crashare
 # il container: le chiavi assenti prendono questi valori.
@@ -57,6 +70,22 @@ DEFAULTS = {
         "bot_token": "",
         "chat_id": "",
     },
+    # Uptime Kuma: quando il downscaler ferma un servizio apre una finestra di
+    # manutenzione sui SOLI monitor elencati in `kuma_monitors` del file di
+    # servizio. `enabled: false` = nessuna connessione, nessuna finestra.
+    # `password` vuota = si legge da KUMA_PASSWORD (env): il file di config del
+    # server non e' nel repo, ma un segreto in un file e' comunque peggio di
+    # una variabile d'ambiente.
+    "kuma": {
+        "enabled": False,
+        "url": "",
+        "username": "",
+        "password": "",
+        "timeout_sec": 10,
+        # Attesa fra `compose start` e la riapertura dei monitor: il servizio
+        # deve avere il tempo di passare l'health check del monitor.
+        "resume_delay_sec": 60,
+    },
     "glances": {
         "url": "",
     },
@@ -64,8 +93,22 @@ DEFAULTS = {
         "enabled": True,
         "dir": "/mnt/applicazioni/yml/docker/emergency-stop/incidents",
         "telegram_report": True,
-        "log_tail": 20000,
-        "log_window_min": 15,
+        # Cattura dei log: gli ultimi `pre_incident_min` minuti prima
+        # dell'inizio (se in quella finestra il container non ha scritto
+        # nulla, le ultime `pre_incident_lines` righe) e poi tutte le righe
+        # nuove fino alla fine dell'incidente.
+        "pre_incident_min": 10,
+        "pre_incident_lines": 10,
+        # Tetto per container a ogni giro di cattura: un servizio in loop di
+        # errori non deve far crescere il file senza controllo.
+        "log_max_lines": 2000,
+    },
+    "retention": {
+        "enabled": True,
+        "log_days": 30,
+        "incident_days": 30,
+        # Tetto complessivo (log del downscaler + cartelle incidente). Nessun tetto con 0.
+        "max_total_mb": 2048,
     },
 }
 
@@ -81,6 +124,30 @@ STATE_DEFAULTS = {
     "failed_stops": [],
     "metric_window": [],
     "metric_window_load": [],
+    # Marker di cattura PER CONTAINER dell'incidente in corso: la cattura
+    # appende solo le righe successive, quindi i marker devono sopravvivere al
+    # processo (il loop di entrypoint.sh lancia un python nuovo a ogni giro).
+    "log_capture": {},
+    # Container per cui la cattura e' gia' stata segnalata come fallita (una
+    # riga per incidente, non una a ogni giro).
+    "log_capture_failed": [],
+    # Cartella dell'incidente scelta all'apertura: al ritorno all'ora solare due
+    # incidenti hanno lo stesso stamp e la seconda prende un suffisso.
+    "incident_dir": None,
+    # La finestra pre-incidente si cattura una volta sola, dopo il primo stop.
+    "pre_captured": False,
+    # Finestra di manutenzione Uptime Kuma aperta da NOI (l'id sta qui, non in
+    # Kuma: la riconciliazione chiude solo quello che abbiamo aperto noi).
+    #   maintenance_id -> id della finestra in Kuma, None se non ce n'e'
+    #   pending        -> servizio -> {monitors, monitor_ids, resume_at, released}
+    #                     `resume_at` e' la scadenza della riapertura dei monitor
+    #                     (ISO) e sostituisce lo `sleep` fra un giro e l'altro;
+    #                     `released` marca un servizio la cui riapertura Kuma ha
+    #                     rifiutato, da ritentare anche se e' ancora fermo.
+    "kuma": {
+        "maintenance_id": None,
+        "pending": {},
+    },
 }
 
 # Eccezioni del parsing YAML: safe_load alza queste (o una sottoclasse).
@@ -107,13 +174,21 @@ NETWORK_ERRORS = (
 
 
 def _merge_defaults(config: dict) -> dict:
-    """Rende il config tollerante alle chiavi mancanti (unione con DEFAULTS)."""
+    """Rende il config tollerante alle chiavi mancanti (unione con DEFAULTS).
+
+    Una sezione scritta ma vuota (`monitor:` senza valori) NON sostituisce il
+    default: diventerebbe `None` e ogni accesso successivo solleva TypeError,
+    cioe' il container va in restart loop proprio per un config incompleto.
+    """
     merged = {section: dict(values) for section, values in DEFAULTS.items()}
-    for section, values in config.items():
-        if isinstance(values, dict) and section in merged:
-            merged[section].update(values)
-        else:
-            merged[section] = values
+    for section, values in (config or {}).items():
+        if section in merged:
+            if isinstance(values, dict):
+                merged[section].update(values)
+            else:
+                log.warning(f"Config: la sezione {section!r} non e' un mapping, uso i default")
+            continue
+        merged[section] = values
     return merged
 
 
@@ -130,32 +205,32 @@ def _normalize_state(state: dict) -> dict:
     return normalized
 
 
-# ─── Logging ──────────────────────────────────────────────────────────
+# --- Logging ----------------------------------------------
 
 def _setup_logging() -> None:
-    """Configura il logging su file e stdout.
+    """Configura il logging su file del giorno e su stdout.
 
-    Se il file di log non esiste lo crea: con un bind-mount su un file inesistente
-    Docker crea una DIRECTORY, e FileHandler fallirebbe con IsADirectoryError.
+    Il file e' `emergency-stop-YYYY-MM-DD.log` in `LOG_DIR`: la data nel nome e'
+    cio' che permette alla retention di cancellare per eta' senza toccare il
+    file attivo (che e' sempre di oggi).
 
     Il log e' un dettaglio secondario: se la directory non e' scrivibile (es.
     l'utente root in CI, dove /app non esiste) si logga su stdout e basta,
     invece di far fallire l'import del modulo.
     """
+    log_path = daily_log_path()
     try:
-        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        if not LOG_PATH.exists():
-            LOG_PATH.touch()
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        print(f"ATTENZIONE: impossibile creare il file di log {LOG_PATH}: {e}", file=sys.stderr)
+        print(f"ATTENZIONE: impossibile creare la directory di log {LOG_DIR}: {e}", file=sys.stderr)
 
     handlers = [logging.StreamHandler(sys.stdout)]
     try:
-        handlers.append(logging.FileHandler(LOG_PATH))
+        handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
     except OSError as e:
         # Meglio loggare su stdout che non partire affatto: il container
         # ripartirebbe in loop con un traceback, come e' successo.
-        print(f"ATTENZIONE: impossibile scrivere il log su {LOG_PATH}: {e}", file=sys.stderr)
+        print(f"ATTENZIONE: impossibile scrivere il log su {log_path}: {e}", file=sys.stderr)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",

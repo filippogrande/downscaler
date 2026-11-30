@@ -3,6 +3,10 @@ compose_dir: /mnt/applicazioni/yml/docker/jellyfin
 compose_file: docker-compose.yml
 service_name:
   - jellyfin
+# Monitor Uptime Kuma da silenziare quando questo servizio viene fermato.
+# Solo mappatura esplicita: chi non ha il campo non viene mai toccato.
+kuma_monitors:
+  - jellyfin
 can_stop: true
 can_restart: true
 one_shot: false

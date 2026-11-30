@@ -12,11 +12,15 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import requests
 
 from downscaler import config as config_mod
 from downscaler import docker_ops, services, state as state_mod
+
+if TYPE_CHECKING:
+    from downscaler.kuma import KumaWindow
 
 log = config_mod.log
 
@@ -25,13 +29,18 @@ log = config_mod.log
 class Actions:
     """Effetti collaterali del ciclo, iniettati da emergency-stop."""
 
-    save: Callable[[dict], None]
+    # `False` = scrittura fallita (None/True = ok): serve a _stop_one per non
+    # fermare un servizio che poi nessuno saprebbe di aver fermato.
+    save: Callable[[dict], bool | None]
     notify: Callable[[str, dict], None]
     stop: Callable[[dict], bool]
     start: Callable[[dict], bool]
     snapshot: Callable[..., object]
     report: Callable[..., None]
     sample: Callable[..., tuple]
+    # Finestra di manutenzione Uptime Kuma del giro. None = integrazione spenta
+    # (o disattivata in config): il ciclo funziona identico senza.
+    kuma: KumaWindow | None = None
 
 
 def _glances_get(base_url: str, path: str) -> dict | None:
@@ -89,7 +98,10 @@ def get_glances_metrics(
 def update_window(window: deque, value: float, window_sec: int, sample_interval: int) -> float:
     """Aggiungi campione e calcola media mobile (finestra di window_sec secondi)."""
     window.append(value)
-    max_samples = window_sec // sample_interval
+    # Almeno un campione: con window_sec < sample_interval_sec il rapporto e' 0,
+    # la finestra si svuoterebbe e la media diventerebbe 0.0, cioe' "tutto ok"
+    # (non si fermerebbe piu' niente, e in recovery si riaccenderebbe tutto).
+    max_samples = max(1, window_sec // sample_interval)
     while len(window) > max_samples:
         window.popleft()
     return sum(window) / len(window) if window else 0.0
@@ -195,11 +207,9 @@ def handle_recovery(
 ) -> None:
     """Un passo della modalita' recovery: riavvia un servizio alla volta."""
     monitor = config["monitor"]
-    elapsed = (now - datetime.fromisoformat(state["recovery_started_at"])).total_seconds()
-    if elapsed < config["recovery"]["calm_duration_sec"]:
-        remaining = config["recovery"]["calm_duration_sec"] - elapsed
-        log.info(f"Recovery: ancora {remaining / 60:.0f} min prima del prossimo riavvio")
-        return
+    # La soglia si controlla PRIMA dell'attesa di calma: un picco durante i 5
+    # minuti deve riportare in monitor mode subito, altrimenti il downscaler
+    # ignora l'emergenza per tutto il resto dell'attesa.
     if _above_stop(avg_iowait, avg_load, monitor["stop_threshold"], monitor["load_stop_threshold"]):
         log.warning(
             f"Recovery: ancora sopra soglia (iowait_media={fmt_metric(avg_iowait)}, "
@@ -207,6 +217,11 @@ def handle_recovery(
         )
         state["mode"] = "monitor"
         actions.save(state)
+        return
+    elapsed = (now - datetime.fromisoformat(state["recovery_started_at"])).total_seconds()
+    if elapsed < config["recovery"]["calm_duration_sec"]:
+        remaining = config["recovery"]["calm_duration_sec"] - elapsed
+        log.info(f"Recovery: ancora {remaining / 60:.0f} min prima del prossimo riavvio")
         return
     iowait_ok = avg_iowait is None or avg_iowait < monitor["restart_threshold"]
     load_ok = avg_load is None or avg_load < monitor["load_restart_threshold"]
@@ -217,12 +232,14 @@ def handle_recovery(
         )
         return
     if state["stopped_services"]:
-        _restart_next_service(config, services_list, state, actions)
+        _restart_next_service(config, services_list, state, actions, now)
     else:
         _close_incident(config, services_list, state, now, actions)
 
 
-def _restart_next_service(config: dict, services_list: list[dict], state: dict, actions: Actions) -> None:
+def _restart_next_service(
+    config: dict, services_list: list[dict], state: dict, actions: Actions, now: datetime
+) -> None:
     """Riavvia il prossimo servizio fermato, rispettando can_restart."""
     service_name = state["stopped_services"][-1]
     service = next((s for s in services_list if s["name"] == service_name), None)
@@ -241,17 +258,38 @@ def _restart_next_service(config: dict, services_list: list[dict], state: dict, 
     actions.notify(f"INIZIO RECOVERY\n+ {service_name}", config)
     if actions.start(service):
         state["stopped_services"].pop()
+        if actions.kuma is not None:
+            # Il timer sta nello stato, non in uno sleep: la scadenza e'
+            # `start + resume_delay_sec` e la riapertura la fa il primo giro che
+            # la trova passata (qui sotto il giro dorme `restart_delay`, quindi
+            # il primo reconcile utile cade comunque dopo).
+            actions.kuma.schedule_resume(service_name, now)
         actions.save(state)
         time.sleep(restart_delay)
         return
     log.error(f"Riavvio {service_name} fallito, riprovo dopo {restart_delay}s")
+    if actions.kuma is not None:
+        # Start fallito: il servizio e' giu' davvero, l'alert deve poter partire
+        # subito, senza aspettare il delay.
+        actions.kuma.release(service_name, "start fallito")
+        # Il release cambia il pending in memoria: senza salvataggio il giro
+        # successivo ricarica dal disco l'elenco vecchio e RISILENZIA il monitor
+        # di un servizio che e' giu'.
+        actions.save(state)
     time.sleep(restart_delay)
 
 
 def _close_incident(config: dict, services_list: list[dict], state: dict, now: datetime, actions: Actions) -> None:
     """Chiude l'incidente: snapshot finale, report e ritorno al monitor."""
+    if actions.kuma is not None:
+        # Prima di tutto: se un servizio e' ancora silenziato e l'incidente
+        # finisce, i suoi monitor devono tornare a notificare. Se Kuma non
+        # risponde la finestra resta tracciata e la riconciliazione riprova.
+        actions.kuma.release_all()
     incident_start = datetime.fromisoformat(state["incident_start"])
-    duration_min = (now - incident_start).total_seconds() / 60
+    # Al cambio d'ora la differenza tra due orari locali puo' venire negativa o
+    # sbagliata di un'ora: una durata negativa nel report non ha senso.
+    duration_min = max(0.0, (now - incident_start).total_seconds() / 60)
     num_services = len(state["incident_services"])
     snapshot_dir = actions.snapshot(config, services_list, state, now, "end")
     if snapshot_dir:
@@ -265,6 +303,13 @@ def _close_incident(config: dict, services_list: list[dict], state: dict, now: d
     state["recovery_started_at"] = None
     state["incident_start"] = None
     state["incident_services"] = []
+    state["incident_dir"] = None
+    state["log_capture"] = {}
+    state["log_capture_failed"] = []
+    state["pre_captured"] = False
+    # Senza questo azzeramento un solo stop fallito escluderebbe il servizio da
+    # _stop_candidates per tutti gli incidenti successivi.
+    state["failed_stops"] = []
     actions.save(state)
     log.info("Recovery completato, tornato in monitor mode")
 
@@ -292,6 +337,13 @@ def handle_monitor(
         state["mode"] = "recovery"
         state["recovery_started_at"] = now.isoformat()
         actions.save(state)
+    elif state["incident_start"]:
+        # Incidente aperto ma NESSUN servizio fermato (tutti gli stop falliti o
+        # nessun candidato): _close_incident non verrebbe mai chiamato e
+        # incident_start resterebbe valorizzato per sempre, con la cattura dei
+        # log che continua a ogni giro. Qui si chiude.
+        log.info("Metriche sotto soglia senza servizi fermati: chiudo l'incidente")
+        _close_incident(config, services_list, state, now, actions)
 
 
 def _start_incident(config: dict, services_list: list[dict], state: dict, now: datetime, actions: Actions) -> None:
@@ -300,8 +352,17 @@ def _start_incident(config: dict, services_list: list[dict], state: dict, now: d
         return
     state["incident_start"] = now.isoformat()
     state["incident_services"] = []
+    state["incident_dir"] = None
+    state["log_capture"] = {}
+    state["log_capture_failed"] = []
+    state["pre_captured"] = False
     actions.notify("ALLARME: inizio downscale", config)
     actions.snapshot(config, services_list, state, now, "start")
+    # Salva subito: lo snapshot segna l'inizio della cattura dei log. Se nessun
+    # candidato viene fermato (e quindi nessun _stop_one salva), senza questo
+    # salvataggio il giro successivo ripartirebbe da zero e aprirebbe una
+    # seconda cartella d'incidente.
+    actions.save(state)
 
 
 def _stop_candidates_services(
@@ -322,8 +383,23 @@ def _stop_candidates_services(
     if len(targets) > 1:
         log.warning(f"SUPER-STOP: fermo {len(targets)} servizi in un colpo ({', '.join(s['name'] for s in targets)})")
     results = [_stop_one(config, state, service, now, actions) for service in targets]
+    # La finestra pre-incidente si cattura DOPO il tentativo di stop: in
+    # emergenza il primo stop non deve aspettare il dump dei log di tutti i
+    # container. I log restano perche' si usa `compose stop` (non `down`).
+    _capture_pre_incident(config, services_list, state, now, actions)
     if any(results):
         _evaluate_after_stop(config, state, avg_iowait, avg_load, now, actions)
+
+
+def _capture_pre_incident(
+    config: dict, services_list: list[dict], state: dict, now: datetime, actions: Actions
+) -> None:
+    """Cattura la finestra precedente all'incidente, una volta sola."""
+    if state.get("pre_captured"):
+        return
+    actions.snapshot(config, services_list, state, now, "pre")
+    state["pre_captured"] = True
+    actions.save(state)
 
 
 def _super_stop_count(avg_iowait: float | None, avg_load: float | None, monitor: dict) -> int:
@@ -334,10 +410,29 @@ def _super_stop_count(avg_iowait: float | None, avg_load: float | None, monitor:
 
 
 def _stop_one(config: dict, state: dict, service: dict, now: datetime, actions: Actions) -> bool:
-    """Ferma un servizio. Ritorna True se il down e' andato a buon fine."""
+    """Ferma un servizio. Ritorna True se il down e' andato a buon fine.
+
+    La finestra Kuma si apre PRIMA dello stop: aperta dopo, il monitor puo'
+    accorgersi del down nel mezzo e notificare un guasto che stiamo gestendo di
+    proposito. Se lo stop fallisce si richiude subito, perche' il servizio e'
+    ancora su e deve poter notificare come sempre.
+    """
     log.info(f"Tentativo stop: {service['name']}")
+    if actions.kuma is not None:
+        actions.kuma.open_for_service(service, now)
+        # `maintenance_id` deve stare su disco PRIMA dello stop: se il processo
+        # muore in quel tratto la finestra resterebbe aperta in Kuma senza che
+        # nessuno lo sappia. Se non si riesce a scrivere lo stato (disco pieno)
+        # lo stop si ANNULLA: un servizio fermo che nessuno ricorda e' peggio di
+        # uno in piu' acceso.
+        if actions.save(state) is False:
+            log.error(f"Stato non salvato: annullo lo stop di {service['name']} (finestra Kuma orfana)")
+            actions.kuma.release(service["name"], "stato non salvato")
+            return False
     if not actions.stop(service):
         log.error(f"Stop {service['name']} fallito, il prossimo giro provaro' il successivo")
+        if actions.kuma is not None:
+            actions.kuma.release(service["name"], "stop fallito")
         state.setdefault("failed_stops", []).append(service["name"])
         state["failed_stops"] = state["failed_stops"][-20:]
         actions.save(state)

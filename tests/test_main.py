@@ -47,7 +47,7 @@ def test_recovery_ancora_sopra_soglia_restart_non_riavvia(module, avvia_main, se
 
     Stesso difetto del ramo di allarme. Qui lo stato e' gia' in modalita'
     recovery con le metriche ancora sopra la soglia di restart: e' il caso in
-    cui quel log viene emesso. Sotto la soglia di stop, cioe' il recovery puo'
+    cui quel log viene emesso. Sotto la soglia di stop, cioe' il recovery puo
     ancora aspettare.
     """
     monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr")])
@@ -166,3 +166,80 @@ def test_nessun_format_specifier_con_condizione(module, solo_codice):
     fmt_metric cita il pattern per spiegarlo.
     """
     assert ".1f if " not in solo_codice(REPO / "emergency-stop.py")
+
+
+def test_incidente_aperto_senza_servizi_fermati_viene_chiuso(
+    module, avvia_main, servizio, tmp_path, cattura_stati, monkeypatch, caplog
+):
+    """Nessuno stop riuscito: quando le metriche rientrano l'incidente si chiude.
+
+    Senza questa chiusura incident_start resterebbe valorizzato per sempre: la
+    cattura dei log continuerebbe a ogni giro e il report non partirebbe mai.
+    """
+    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr")])
+    avvia_main(
+        tmp_path,
+        ["emergency-stop", "--dry-run", "--simulate-iowait", "5", "--simulate-load", "2"],
+        state={
+            "mode": "monitor",
+            "incident_start": "2026-11-30T22:00:00",
+            "stopped_services": [],
+            "incident_services": [],
+            "failed_stops": ["radarr"],
+            "recovery_started_at": None,
+        },
+    )
+    salvati = cattura_stati()
+
+    with caplog.at_level(logging.INFO, logger="emergency-stop"):
+        module.main()
+
+    assert "chiudo l'incidente" in caplog.text
+    assert salvati[-1]["incident_start"] is None
+    assert salvati[-1]["mode"] == "monitor"
+    # un servizio che ha fallito uno stop non deve restare escluso per sempre
+    assert salvati[-1]["failed_stops"] == []
+
+
+def test_main_continua_a_catturare_i_log_anche_con_glances_giu(module, monkeypatch, tmp_path, avvia_main):
+    """Glances non risponde: il giro si salta, ma la cattura dell'incidente no.
+
+    La cattura e' prima delle metriche proprio per questo: il caso in cui Glances
+    non risponde e' il caso in cui il server e' sotto stress.
+    """
+    chiamate = []
+    monkeypatch.setattr(module, "capture_incident_logs", lambda *a, **k: chiamate.append(a[2]))
+    monkeypatch.setattr("downscaler.monitoring.sample_metrics", lambda *a, **k: None)
+    monkeypatch.setattr(module, "load_services", lambda directory: [])
+    avvia_main(
+        tmp_path,
+        ["emergency-stop"],
+        state={
+            "mode": "monitor",
+            "incident_start": "2026-11-30T22:00:00",
+            "stopped_services": [],
+            "incident_services": [],
+            "failed_stops": [],
+            "recovery_started_at": None,
+        },
+    )
+
+    module.main()
+
+    assert len(chiamate) == 1
+
+
+def test_main_chiama_la_retention(module, monkeypatch, tmp_path, avvia_main):
+    """La pulizia dei log e' il primo passo del giro: se sparisce, nessuno se ne accorge."""
+    chiamate = []
+    monkeypatch.setattr("downscaler.retention.cleanup", lambda *a, **k: chiamate.append(a[0]) or [])
+    monkeypatch.setattr(module, "load_services", lambda directory: [])
+    avvia_main(
+        tmp_path,
+        ["emergency-stop", "--dry-run", "--simulate-iowait", "1", "--simulate-load", "1"],
+        state={"mode": "monitor", "stopped_services": [], "incident_start": None, "failed_stops": []},
+    )
+
+    module.main()
+
+    assert len(chiamate) == 1

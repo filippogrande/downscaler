@@ -28,7 +28,10 @@ jobs:
         run: ruff rule --all | grep -oE '^[A-Z]+[0-9]+' | sed 's/[0-9]*$//' | sort -u
 
       - name: Lint
-        run: ruff check emergency-stop.py tests/
+        # `downscaler/kuma.py` e' l'unico modulo del package gia' sotto ruff:
+        # gli altri hanno ancora findings preesistenti (173 al 30/11/26) e
+        # vanno ripuliti in una PR dedicata.
+        run: ruff check emergency-stop.py downscaler/kuma.py tests/
 
       - name: Security scan
         # bandit segnala warning su subprocess/requests: li accettiamo,
@@ -44,7 +47,7 @@ jobs:
       # Il build da solo non basta: il Dockerfile puo' copiare i moduli nel
       # posto sbagliato (es. `COPY downscaler/ ./` li appiattisce in /app)
       # e l'immagine si builda comunque. Verifica che il package sia
-      # importabile DENTRO l'immagine — e' il modo piu' diretto per beccare
+      # importabile DENTRO l'immagine - e' il modo piu' diretto per beccare
       # questo bug prima che arrivi al container.
       - name: Docker image imports downscaler
-        run: docker run --rm --entrypoint python3 downscaler -c "import downscaler, downscaler.config, downscaler.monitoring, downscaler.services, downscaler.state, downscaler.docker_ops, downscaler.incidents"
+        run: docker run --rm --entrypoint python3 downscaler -c "import downscaler, downscaler.config, downscaler.monitoring, downscaler.services, downscaler.state, downscaler.docker_ops, downscaler.incidents, downscaler.retention, downscaler.kuma"

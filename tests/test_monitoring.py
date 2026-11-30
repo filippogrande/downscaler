@@ -123,3 +123,81 @@ def test_health_check_non_riavvia_servizi_gia_attivi(module, monkeypatch):
     module.health_check(servizi, {"stopped_services": []})
 
     assert chiamate == []
+
+
+def test_finestra_pre_incidente_si_cattura_una_volta_sola(module):
+    """La finestra pre-incidente si cattura dopo il PRIMO stop, non a ogni giro."""
+    snapshot = []
+    actions = module.monitoring.Actions(
+        save=lambda state: None,
+        notify=lambda msg, config: None,
+        stop=lambda service: True,
+        start=lambda service: True,
+        snapshot=lambda config, services, state, now, phase: snapshot.append(phase),
+        report=lambda *a, **k: None,
+        sample=lambda *a, **k: (1.0, 1.0),
+    )
+    state = {"incident_start": "2026-11-30T22:00:00", "pre_captured": False}
+    now = module.datetime(2026, 11, 30, 22, 5, 0)
+
+    module.monitoring._capture_pre_incident({}, [], state, now, actions)
+    module.monitoring._capture_pre_incident({}, [], state, now, actions)
+
+    assert snapshot == ["pre"]
+    assert state["pre_captured"] is True
+
+
+def test_update_window_finestra_piu_corta_del_campione_non_azzera_la_media(module):
+    """window_sec < sample_interval_sec non deve dare 0.0 (= "tutto ok").
+
+    Con il rapporto a 0 la finestra si svuotava e la media tornava 0.0 per
+    qualunque valore: in monitor non si sarebbe piu' fermato niente, in
+    recovery tutte le condizioni di riavvio sarebbero passate.
+    """
+    window = deque()
+
+    assert module.update_window(window, 95.0, 20, 30) == 95.0
+    assert len(window) == 1
+
+
+class KumaTimer:
+    """Registra la scadenza chiesta dai riavvii, senza parlare con Kuma."""
+
+    def __init__(self):
+        self.riprese = []
+
+    def schedule_resume(self, nome, quando):
+        self.riprese.append((nome, quando))
+
+
+def test_il_timer_kuma_parte_dall_istante_dello_start(module, monkeypatch):
+    """La scadenza si calcola dallo start, non da quando il giro si sveglia.
+
+    Cosi' vale la regola scritta in config/docs (`start + resume_delay_sec`) e
+    un riavvio del processo durante l'attesa non allunga il silenzio.
+    """
+    monkeypatch.setattr(module.time, "sleep", lambda secondi: None)
+    timer = KumaTimer()
+    actions = module.monitoring.Actions(
+        save=lambda state: True,
+        notify=lambda msg, config: None,
+        stop=lambda service: True,
+        start=lambda service: True,
+        snapshot=lambda *a, **k: None,
+        report=lambda *a, **k: None,
+        sample=lambda *a, **k: (1.0, 1.0),
+        kuma=timer,
+    )
+    now = module.datetime(2026, 11, 30, 22, 0, 0)
+    state = {"stopped_services": ["jellyfin"]}
+
+    module.monitoring._restart_next_service(
+        {"recovery": {"restart_delay_sec": 300}},
+        [{"name": "jellyfin", "can_restart": True}],
+        state,
+        actions,
+        now,
+    )
+
+    assert timer.riprese == [("jellyfin", now)]
+    assert state["stopped_services"] == []

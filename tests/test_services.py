@@ -153,3 +153,30 @@ def test_check_service_files_chiama_docker_senza_selftest(module, monkeypatch, t
     assert comandi
     assert comandi[0][:3] == ["docker", "compose", "-f"]
     assert comandi[0][-2:] == ["config", "-q"]
+
+
+def test_load_services_senza_kuma_monitors_non_tocca_kuma(module, scrivi_servizio, tmp_path):
+    """Senza il campo il servizio non viene mai silenziato: mappatura esplicita."""
+    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\n")
+
+    assert module.load_services(tmp_path)[0]["kuma_monitors"] == []
+
+
+def test_load_services_legge_kuma_monitors(module, scrivi_servizio, tmp_path):
+    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\nkuma_monitors:\n  - Jellyfin\n  - jellyfin-api\n")
+
+    assert module.load_services(tmp_path)[0]["kuma_monitors"] == ["Jellyfin", "jellyfin-api"]
+
+
+def test_load_services_accetta_un_solo_nome_kuma(module, scrivi_servizio, tmp_path):
+    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\nkuma_monitors: jellyfin\n")
+
+    assert module.load_services(tmp_path)[0]["kuma_monitors"] == ["jellyfin"]
+
+
+def test_load_services_kuma_monitors_di_tipo_sbagliato_e_errore(module, scrivi_servizio, tmp_path, caplog):
+    """Un tipo sbagliato non deve diventare una lista vuota silenziosa."""
+    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\nkuma_monitors: 42\n")
+
+    assert module.load_services(tmp_path)[0]["kuma_monitors"] == []
+    assert "kuma_monitors deve essere una lista" in caplog.text

@@ -81,6 +81,21 @@ ignore = [
     "CPY001",
 ]
 
+# downscaler/kuma.py — stesso stile del resto del package:
+# - docstring con il riassunto sulla prima riga (non imperativo): e' lo stile di
+#   `downscaler/*.py`, che non e' ancora sotto ruff (D213/D401);
+# - log con f-string e `log.error` con l'eccezione nel messaggio (G004/TRY400),
+#   come tutti gli altri moduli;
+# - nessuna nota di copyright (CPY001), come il resto del repo;
+# - RUFF G004/TRY400 sono scelte consapevoli del repo, non dimenticanze.
+"downscaler/kuma.py" = [
+    "CPY001",
+    "D213",
+    "D401",
+    "G004",
+    "TRY400",
+]
+
 # tests/ — i test usano assert (e' il loro scopo), fixture di pytest,
 # nomi volutamente semplici e funzioni senza return type.
 "tests/*" = [

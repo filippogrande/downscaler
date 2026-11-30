@@ -1,0 +1,13 @@
+# Segreti: il .env del server non si committa (vedi .env.example).
+.env
+
+# Stato e log locali del container (montati, non versionati)
+logs/
+state/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+venv/

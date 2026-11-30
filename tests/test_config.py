@@ -30,8 +30,18 @@ def test_merge_defaults_incidents_di_default(module):
     merged = module._merge_defaults({"glances": {"url": "http://x"}})
 
     assert merged["incidents"]["enabled"] is True
-    assert merged["incidents"]["log_tail"] == 20000
-    assert merged["incidents"]["log_window_min"] == 15
+    assert merged["incidents"]["pre_incident_min"] == 10
+    assert merged["incidents"]["pre_incident_lines"] == 10
+
+
+def test_merge_defaults_retention_di_default(module):
+    """Un config senza la sezione retention usa 30 giorni e il tetto di 2 GB."""
+    merged = module._merge_defaults({"glances": {"url": "http://x"}})
+
+    assert merged["retention"]["enabled"] is True
+    assert merged["retention"]["log_days"] == 30
+    assert merged["retention"]["incident_days"] == 30
+    assert merged["retention"]["max_total_mb"] == 2048
 
 
 def test_merge_defaults_non_tocca_le_chiavi_presenti(module):

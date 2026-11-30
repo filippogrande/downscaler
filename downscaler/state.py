@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 
 import requests
@@ -39,20 +40,51 @@ def load_state(path: Path | None = None) -> dict:
     return state
 
 
-def save_state(state: dict, path: Path | None = None) -> None:
-    """Salva lo stato.
+def save_state(state: dict, path: Path | None = None) -> bool:
+    """Salva lo stato in modo atomico. False se la scrittura non e' riuscita.
 
     In dry-run NON viene scritto: l'obiettivo del dry-run e' non toccare
     nulla di persistente. La finestra delle metriche viene comunque
     accumulata in memoria durante il giro, quindi la media mobile non
     riparte da zero a ogni esecuzione.
+
+    Si scrive su un file temporaneo e si rinomina: `write_text` sul file vero
+    lascia, se il processo muore a meta' (OOM sotto carico, kill, corrente),
+    uno `state.json` troncato. `load_state` lo tratterebbe come "riparto da
+    zero" e la finestra di manutenzione di Kuma resterebbe aperta per sempre,
+    perche' senza `kuma.maintenance_id` nessuno sa piu' di averla aperta.
+
+    Un errore di scrittura (disco pieno, volume in sola lettura) non deve far
+    morire il giro, ma NON e' un dettaglio: ritorna False, e chi sta per
+    fermare un servizio lo usa per annullare lo stop. Proseguire come se lo
+    stato fosse salvato lascerebbe una finestra di manutenzione orfana in Kuma
+    (nessuno sa piu' di averla aperta) e un servizio spento senza traccia.
     """
     if config_mod.DRY_RUN:
         log.info("[dry-run] stato NON scritto")
-        return
+        return True
     state_path = path or config_mod.STATE_PATH
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(state, indent=2))
+    temporaneo = state_path.with_name(f"{state_path.name}.tmp")
+    try:
+        # Il `mkdir` sta DENTRO il try: se il volume e' montato in sola lettura
+        # o `/app/state` e' un file, prima sollevava FileExistsError/EROFS e il
+        # contratto "False se non ha scritto" saltava: _stop_one non annullava
+        # lo stop e la finestra restava orfana in Kuma (successo davvero il
+        # 23-24/10/26 con /mnt/applicazioni in `:ro`).
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        with temporaneo.open("w", encoding="utf-8") as handle:
+            json.dump(state, handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporaneo, state_path)
+    except OSError as e:
+        log.error(f"Stato NON salvato ({state_path}: {e}): il giro prosegue senza stato aggiornato")
+        try:
+            temporaneo.unlink()
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def send_telegram(message: str, config: dict) -> None:
@@ -74,4 +106,7 @@ def send_telegram(message: str, config: dict) -> None:
         resp.raise_for_status()
         log.info(f"Notifica Telegram inviata: {message[:50]}...")
     except NETWORK_ERRORS as e:
-        log.error(f"Errore invio Telegram: {e}")
+        # `str(e)` di requests contiene l'URL, e l'URL contiene il token del
+        # bot: nel log (tenuto 30 giorni, montato sull'host) non deve finire.
+        codice = getattr(getattr(e, "response", None), "status_code", "?")
+        log.error(f"Errore invio Telegram: {e.__class__.__name__} (status {codice})")

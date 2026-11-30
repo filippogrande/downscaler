@@ -7,12 +7,24 @@ services:
     # Gira ininterrotto (loop dentro entrypoint.sh).
     # DRY_RUN=true di default: non spegne/riaccende NIENTE, stampa solo cosa farebbe.
     restart: unless-stopped
-    # Valori letterali, niente interpolazione ${...}, nessun .env.
     # Per farlo lavorare davvero: DRY_RUN: "false" qui, poi docker compose up -d.
+    # Le variabili che sono segreti (KUMA_USERNAME, KUMA_PASSWORD, ...) NON
+    # stanno qui: il container legge il `.env` che sta accanto a questo file
+    # (copialo da `.env.example`). Il `.env` e' in `.gitignore`.
+    # Senza questo env_file l'ambiente dell'host non entra nel container e il
+    # codice che legge os.environ non riceve niente.
+    env_file:
+      - .env
     environment:
+      # Qui solo valori NON segreti, letterali: niente ${...} (un'interpolazione
+      # non risolta diventerebbe una stringa vuota e non si vedrebbe).
       DRY_RUN: "true"
+      # Ora locale anche nel container: nomi dei file di log, timestamp degli
+      # incidenti e `--since` di docker sono coerenti con l'orologio dell'host.
+      TZ: "Europe/Rome"
     volumes:
-      # rw (non ro): 'docker compose down' scrive sul socket, ro non basta.
+      # rw (non ro): 'docker compose stop/start' (e il ripiego 'up -d') scrivono
+      # sul socket, ro non basta.
       # E' un accesso equivalente a root al daemon: voluto e documentato.
       - /var/run/docker.sock:/var/run/docker.sock:rw
       - ./config.yaml:/app/config.yaml:ro
@@ -27,9 +39,12 @@ services:
       # (24/10/26). Il mount generico resta rw apposta.
       - /mnt/applicazioni:/mnt/applicazioni:rw
       - state:/app/state
-      # Nomi host e container DIVERSI: un bind di un file che non esiste sull'host
-      # crea una DIRECTORY dentro il container, e il log handler non la apre.
-      - /var/log/emergency-stop.log:/app/logs/emergency-stop.log
+      # Log: si monta la DIRECTORY, non il singolo file. Il downscaler scrive
+      # un file per giorno (emergency-stop-YYYY-MM-DD.log) e la retention li
+      # cancella per eta': con il bind su un FILE, ruotare vorrebbe dire
+      # rinominare il file montato (resta sull'inode vecchio) e le scritture
+      # successive finirebbero dentro il container, invisibili sull'host.
+      - ./logs:/app/logs
     logging:
       driver: json-file
       options:

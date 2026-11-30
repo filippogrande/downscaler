@@ -28,9 +28,31 @@ telegram:
   bot_token: "INSERISCI_BOT_TOKEN"
   chat_id: "INSERISCI_CHAT_ID"
 
+kuma:
+  # Uptime Kuma: quando il downscaler ferma un servizio apre una finestra di
+  # manutenzione sui SOLI monitor elencati in `kuma_monitors` del file di
+  # servizio, e la chiude quando il servizio torna su. false = nessuna
+  # connessione a Kuma, nessuna finestra.
+  enabled: false
+  url: "http://10.0.0.5:3001"
+  # Credenziali: VUOTE nel repo, si leggono da KUMA_USERNAME e KUMA_PASSWORD
+  # (env del container). Un nome utente in chiaro in un file committato e' una
+  # indicazione gratis per chi prova a entrare.
+  username: ""
+  password: ""
+  timeout_sec: 10                 # timeout di connessione e delle chiamate socket.io
+  resume_delay_sec: 60            # attesa fra `compose start` e riapertura dei monitor
+
 incidents:
-  enabled: true                 # raccogli log e metriche durante l'incidente
+  enabled: true                 # cattura i log dei container durante l'incidente
   dir: "/mnt/applicazioni/yml/docker/emergency-stop/incidents"
   telegram_report: true         # invia report Telegram alla fine dell'incidente
-  log_tail: 20000               # max righe di log per container
-  log_window_min: 15            # finestra log prima/dopo l'incidente (minuti)
+  pre_incident_min: 10          # minuti PRIMA dell'inizio da catturare
+  pre_incident_lines: 10        # se in quella finestra non c'e' nulla: ultime N righe
+  log_max_lines: 2000           # tetto righe per container a ogni giro di cattura
+
+retention:
+  enabled: true                 # pulizia automatica
+  log_days: 30                  # emergency-stop-YYYY-MM-DD.log piu' vecchi di N giorni
+  incident_days: 30             # cartelle incidents/<timestamp> piu' vecchie di N giorni
+  max_total_mb: 2048            # tetto complessivo; oltre, spariscono prima i piu' vecchi (0 = nessun tetto)

@@ -1,13 +1,19 @@
 """Test delle operazioni Docker: running_containers, is_service_running, stop_service, start_service."""
 
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
+
+
+def _timeout():
+    """L'eccezione che subprocess.run solleva allo scadere del timeout."""
+    return TimeoutExpired(cmd="docker", timeout=120)
 
 
 def test_running_containers_confronto_esatto(module, monkeypatch):
     """Il vecchio 'name=X' matchava per sottostringa: sonarr matchava anche sonarr-anime.
 
     Nota: prowlarr e prowlarr_flaresolverr sono nello STESSO compose, quindi
-    'docker compose down' li ferma insieme (comportamento voluto). Il matching
+    'docker compose stop' li ferma insieme (comportamento voluto). Il matching
     dei nomi resta esatto: flaresolverr non si ferma da solo.
     """
     nomi = "sonarr\nsonarr-anime\nprowlarr\nprowlarr_flaresolverr\nsuwayomi-nsfw\n"
@@ -99,7 +105,8 @@ def test_stop_service_ok(module, monkeypatch, servizio):
     assert module.stop_service(servizio("radarr")) is True
 
     assert comandi[0][:4] == ["docker", "compose", "-f", "/x/docker-compose.yml"]
-    assert comandi[0][-1] == "down"
+    # `stop`, non `down`: `down` distrugge il container e con lui il suo log.
+    assert comandi[0][-1] == "stop"
 
 
 def test_stop_service_errore_restituisce_false(module, monkeypatch, servizio):
@@ -147,7 +154,27 @@ def test_start_service_ok(module, monkeypatch, servizio):
 
     assert module.start_service(servizio("radarr")) is True
 
-    assert comandi[0][-2:] == ["up", "-d"]
+    # `start`, non `up -d`: riusa il container esistente (e i suoi log).
+    assert comandi[0][-1] == "start"
+
+
+def test_start_service_ripiega_su_up_d_se_start_fallisce(module, monkeypatch, servizio):
+    """Container rimosso o immagine sparita: `start` fallisce, si ricrea con `up -d`."""
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    comandi = []
+
+    def fake_run(*args, **kwargs):
+        comandi.append(args[0])
+        if args[0][-1] == "start":
+            return SimpleNamespace(returncode=1, stdout="", stderr="no such container")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    assert module.start_service(servizio("radarr")) is True
+
+    assert comandi[0][-1] == "start"
+    assert comandi[1][-2:] == ["up", "-d"]
 
 
 def test_start_service_errore_restituisce_false(module, monkeypatch, servizio):
@@ -159,3 +186,43 @@ def test_start_service_errore_restituisce_false(module, monkeypatch, servizio):
     )
 
     assert module.start_service(servizio("radarr")) is False
+
+
+def test_stop_service_timeout_con_container_fermo_e_un_successo(module, monkeypatch, servizio):
+    """Timeout di docker compose ma il container e' fermo: lo stop e' riuscito."""
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", list)
+
+    assert module.stop_service(servizio("radarr")) is True
+
+
+def test_stop_service_timeout_con_container_attivo_restituisce_false(module, monkeypatch, servizio):
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", lambda: ["radarr-app-1"])
+
+    assert module.stop_service(servizio("radarr")) is False
+
+
+def test_stop_service_timeout_con_stato_ignoto_e_un_fallimento(module, monkeypatch, servizio):
+    """Se nemmeno `docker ps` risponde lo stato e' ignoto: NON e' uno stop riuscito."""
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", lambda: None)
+
+    assert module.stop_service(servizio("radarr")) is False
+
+
+def test_start_service_timeout_non_crasha(module, monkeypatch, servizio):
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+
+    assert module.start_service(servizio("radarr")) is False
+
+
+def test_running_containers_timeout_non_crasha(module, monkeypatch):
+    """`docker ps` che non risponde non deve far morire il giro."""
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+
+    assert module.running_containers(["sonarr"]) == []
