@@ -175,3 +175,16 @@ def test_la_notifica_non_scrive_il_token_nel_log(module, monkeypatch, caplog):
 
     assert "Errore invio Telegram" in caplog.text
     assert "SEGRETO" not in caplog.text
+
+
+def test_save_state_dice_false_se_la_directory_non_si_crea(module, tmp_path, monkeypatch, caplog):
+    """Un volume in sola lettura non deve sollevare: deve dire False.
+
+    Con l'eccezione, `_stop_one` non annullava lo stop e la finestra di Kuma
+    restava orfana (era successo con /mnt/applicazioni montato `:ro`).
+    """
+    (tmp_path / "non-una-dir").write_text("sono un file, non una directory")
+    monkeypatch.setattr(module, "STATE_PATH", tmp_path / "non-una-dir" / "state.json")
+
+    assert module.save_state({"mode": "monitor"}) is False
+    assert "Stato NON salvato" in caplog.text

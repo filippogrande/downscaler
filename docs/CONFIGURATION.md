@@ -61,7 +61,7 @@ e la chiude quando il servizio torna su.
 | `username` | utente del UI di Kuma (serve un utente, non la API key). **Vuoto = `KUMA_USERNAME`** | vuoto |
 | `password` | password. **Vuota = `KUMA_PASSWORD`** | vuoto |
 | `timeout_sec` | timeout di connessione e delle chiamate socket.io | `10` |
-| `resume_delay_sec` | attesa fra `compose start` e riapertura dei monitor | `60` |
+| `resume_delay_sec` | margine fra `compose start` e riapertura dei monitor (vedi nota sul timing) | `60` |
 
 Le credenziali **non stanno nel repo**: `username` e `password` sono vuoti nel
 template e i valori veri stanno nel `.env` accanto al `docker-compose.yml` sul
@@ -73,6 +73,13 @@ mancanti`): nessun tentativo a vuoto.
 La API key creata nel UI di Kuma **non** funziona qui: vale solo per `/metrics`.
 L'API di scrittura e' socket.io e vuole utente + password (Kuma 2 senza 2FA: con
 il 2FA il login scriptato chiederebbe il TOTP a ogni connessione).
+
+**Il timing reale non e' 60s secchi.** Il timer non e' uno `sleep`: `resume_at`
+viene scritto nello stato e la riapertura la fa la riconciliazione del primo giro
+successivo. Quel giro pero' arriva dopo il `time.sleep(restart_delay_sec)` del
+recupero (default 300s) piu' l'intervallo del loop: con i default i monitor
+tornano attivi a **~360s** dallo start, non a 60s. `resume_delay_sec` e' il
+margine aggiunto dopo il riavvio, non il tempo totale di silenzio.
 
 Se Kuma non risponde, il giro prosegue **senza aprire ne' chiudere niente** e lo
 scrive nel log: meglio il rumore di oggi che un alert silenziato.
@@ -146,6 +153,9 @@ note: "il DB e' nel compose condiviso postgres-arr, deve restare su"
 - **`can_stop` e `can_restart` sono separati:**
   - `can_stop: false` -> non lo tira giu', ma l'health-check puo' riaccenderlo;
   - `can_restart: false` -> puo' tirarlo giu', ma l'health-check non lo riaccende.
+    Resta fermo fino a un intervento manuale: quando esce dalla coda del
+    recupero i suoi monitor tornano a notificare (e' voluto: un servizio che il
+    downscaler non puo' riaccendere deve farsi vedere, non restare muto).
   - Un solo `enabled: false` creerebbe un buco: il servizio finirebbe in
     `stopped_services` e non verrebbe mai piu' riacceso.
 - **`one_shot`** e' per i servizi da cron (`recyclarr`, `cleanuparr`): non hanno un
@@ -164,8 +174,8 @@ note: "il DB e' nel compose condiviso postgres-arr, deve restare su"
 - **Ordine:** la finestra si apre PRIMA di `compose stop`. Se lo stop fallisce
   si richiude subito, perche' il servizio e' ancora su e deve notificare.
 - **Riavvio:** `compose start` -> attesa `kuma.resume_delay_sec` (60s) ->
-  riapertura dei monitor. Se lo start fallisce non si aspetta: e' giu' davvero e
-  l'alert deve partire.
+  riapertura dei monitor al primo giro che trova la scadenza passata. Se lo
+  start fallisce non si aspetta: e' giu' davvero e l'alert deve partire.
 - **Nessuna pausa di monitor:** il downscaler non chiama mai `pause_monitor` /
   `resume_monitor`. Una pausa messa a mano resta com'e'.
 - **Una finestra per incidente:** contiene i monitor di tutti i servizi fermati,
