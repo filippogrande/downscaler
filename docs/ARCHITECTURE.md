@@ -9,7 +9,13 @@ container e, quando il server soffre, spegne i servizi non critici in ordine di
 priorita' per ridurre il carico, poi li riaccende gradualmente.
 
 Il container monta il socket Docker dell'host: per spegnere un servizio esegue
-`docker compose -f <compose_dir>/<compose_file> down`, per riaccenderlo `up -d`.
+`docker compose -f <compose_dir>/<compose_file> stop`, per riaccenderlo `start`.
+
+`stop` e NON `down`: `down` distrugge il container e con lui il suo log
+(json-file), che serve per la cattura dell'incidente. Solo se `start` fallisce
+(container rimosso a mano, immagine cancellata da un prune) si ripiega su
+`up -d`: il container viene ricreato e il suo log riparte da zero, e il caso
+resta scritto nel log del downscaler.
 
 ## Componenti
 
@@ -21,7 +27,8 @@ Il container monta il socket Docker dell'host: per spegnere un servizio esegue
 | `downscaler/monitoring.py` | metriche, media mobile, macchina a stati, decisioni |
 | `downscaler/docker_ops.py` | comandi `docker` / `docker compose` |
 | `downscaler/state.py` | `state.json` e notifiche Telegram |
-| `downscaler/incidents.py` | snapshot degli incidenti (log, metriche, summary) |
+| `downscaler/incidents.py` | cattura dei log dell'incidente, metriche, summary, report |
+| `downscaler/retention.py` | cancellazione di log e incidenti oltre le soglie |
 | `entrypoint.sh` | avvio del container: corsa singola o loop infinito |
 
 La logica vera vive in `downscaler/`: l'entry point contiene `main()` e i wrapper
@@ -29,15 +36,18 @@ che risolvono i nomi nel suo namespace, cosi' i test possono patcharli.
 
 ## Flusso di un giro
 
-1. **Health check**: ogni 60s riavvia i servizi residenti non spenti dal sistema
+1. **Retention**: cancella log e cartelle d'incidente oltre le soglie (in
+   dry-run elenca soltanto). Gira anche quando le metriche non si leggono.
+2. **Health check**: ogni 60s riavvia i servizi residenti non spenti dal sistema
    (salta gli `one_shot` e quelli con `can_restart: false`).
-2. **Campionamento**: legge iowait e load da Glances; se nessuna e' leggibile il
+3. **Campionamento**: legge iowait e load da Glances; se nessuna e' leggibile il
    giro viene **saltato** (non si decide nulla: usare `0.0` significherebbe "tutto ok").
-3. **Media mobile**: i campioni sono accumulati in una finestra (`window_sec`,
+4. **Media mobile**: i campioni sono accumulati in una finestra (`window_sec`,
    default 2 min) e la media aggiorna lo stato.
-4. **Decisione**: `handle_monitor()` se lo stato e' `monitor`, `handle_recovery()`
-   se e' `recovery`.
-5. **Salvataggio**: lo stato aggiornato e' scritto in `state.json` (mai in dry-run).
+5. **Decisione**: `handle_monitor()` se lo stato e' `monitor`, `handle_recovery()`
+   se e' `recovery`. Se un incidente e' aperto, prima di decidere si appendono
+   ai file dell'incidente le righe di log nuove.
+6. **Salvataggio**: lo stato aggiornato e' scritto in `state.json` (mai in dry-run).
 
 ## Macchina a stati
 
@@ -63,22 +73,54 @@ Se una metrica supera la soglia critica (`load_super_threshold`, `iowait_super_t
 il giro ferma **due** servizi invece di uno. Serve quando un carico improvviso
 non da' tempo ad agire.
 
-## Incident snapshots
+## Incidenti
 
-A ogni incidente il downscaler salva i log di tutti i container attivi:
+Ogni incidente produce UNA cartella, con la data d'inizio nel nome:
 
 ```
 incidents/2026-10-17_22-30-15/
-  ├── radarr-radarr-1.log
+  ├── radarr-radarr-1.log   <- log del container: pre-incidente + tutto l'incidente
   ├── sonarr.log
-  ├── metrics.json      <- iowait/load all'inizio e alla fine
-  └── summary.txt       <- durata, servizi fermati, ordine
+  ├── metrics.json          <- iowait/load all'inizio e alla fine
+  └── summary.txt           <- durata, servizi fermati, container catturati
 ```
 
-- **Finestra log**: `incident_start - log_window_min` -> `incident_end + log_window_min`
-- **Limite righe**: `incidents.log_tail` per container (un servizio in loop di
-  errori non deve riempire il disco)
-- **Report Telegram**: alla fine dell'incidente
+- **Inizio** (`collect_incident_snapshot(..., "start")`): crea la cartella e
+  scrive per ogni container gli ultimi `pre_incident_min` minuti (default 10).
+  Se in quella finestra il container non ha scritto nulla, salva la coda di
+  `pre_incident_lines` righe (default 10).
+- **Durante** (`capture_incident_logs`): a ogni giro appende solo le righe
+  prodotte dopo l'ultima cattura (`docker logs --since`); il marker
+  `log_capture_since` in `state.json` dice da dove ripartire, perche' ogni giro
+  e' un processo nuovo.
+- **Fine** (`collect_incident_snapshot(..., "end")`): ultimo append nella STESSA
+  cartella, poi la cattura si ferma.
+- **Non si salva lo storico**: solo la finestra attorno all'incidente. Salvare
+  tutto vorrebbe dire riempire il disco con un servizio in loop di errori.
+- **Report Telegram**: alla fine dell'incidente.
+
+## Log del downscaler
+
+Un file per giorno in `/app/logs` (`emergency-stop-YYYY-MM-DD.log`), montato
+dall'host come directory (`./logs`). Con il bind su un singolo file, ruotare
+significherebbe rinominare il file montato: resta agganciato all'inode vecchio
+e le scritture successive finiscono dentro il container, invisibili sull'host.
+
+## Retention
+
+`downscaler/retention.py` gira a ogni giro del loop e cancella:
+
+- `emergency-stop-YYYY-MM-DD.log` piu' vecchi di `retention.log_days` (30);
+- cartelle `incidents/YYYY-MM-DD_HH-MM-SS/` piu' vecchie di `retention.incident_days` (30);
+- se il totale supera `retention.max_total_mb` (2048) i piu' vecchi spariscono
+  anche sotto i 30 giorni.
+
+La data si legge dal **nome**, non dal mtime: un file toccato oggi non deve
+sembrare nuovo, e un incidente lungo non deve sembrare recente per il mtime
+della cartella. Il file di log attivo e' sempre di oggi, quindi non e' mai
+candidato. L'operazione e' idempotente e costa un listdir: la pulizia del
+giorno e' fatta al primo controllo dopo mezzanotte. In `DRY_RUN` non cancella
+niente, elenca soltanto cosa toglierebbe.
 
 ## Metriche Glances
 
