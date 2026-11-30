@@ -203,13 +203,24 @@ def _line_timestamp(line: str) -> str | None:
 
 
 def _ts_key(timestamp: str | None) -> datetime | None:
-    """Timestamp confrontabile, o None se illeggibile (per non far regredire il marker)."""
+    """Timestamp confrontabile in ora locale naive, o None se illeggibile.
+
+    Due formati convivono: i marker dello stato sono `datetime.now().isoformat()`
+    (locale, senza fuso) e i timestamp di `docker logs -t` sono UTC con la `Z`.
+    Confrontarli cosi' come sono solleva `TypeError: can't compare offset-naive
+    and offset-aware datetimes`, che durante un incidente fa morire il giro
+    (e con `set -e` nell'entrypoint anche il container). Qui si normalizza
+    tutto a ora locale naive.
+    """
     if not timestamp:
         return None
     try:
-        return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        valore = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if valore.tzinfo is not None:
+        return valore.astimezone().replace(tzinfo=None)
+    return valore
 
 
 def _marker(state: dict, container: str, since: str) -> tuple[str, int]:
