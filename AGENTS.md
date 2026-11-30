@@ -40,13 +40,13 @@ poi li riaccende gradualmente dopo 5 minuti di calma.
 
 | Doc | Tipo | Stato | A cosa serve |
 |---|---|---|---|
-| `docs/REFERENCE.md` | reference | ACTIVE 2026-10-23 | la mappa: richiesta -> file -> entry point |
-| `docs/ARCHITECTURE.md` | explanation | ACTIVE 2026-10-23 | componenti, flusso di un giro, deploy, sicurezza |
+| `docs/REFERENCE.md` | reference | ACTIVE 2026-11-30 | la mappa: richiesta -> file -> entry point |
+| `docs/ARCHITECTURE.md` | explanation | ACTIVE 2026-11-30 | componenti, flusso di un giro, incidenti, retention, deploy |
 | `docs/CONVENTIONS.md` | how-to | ACTIVE 2026-10-23 | regole di codice e di repo |
-| `docs/CONFIGURATION.md` | reference | ACTIVE 2026-10-23 | `config.yaml` e i file di servizio |
-| `docs/OPERATIONS.md` | how-to | ACTIVE 2026-10-23 | operazioni ricorrenti |
-| `docs/TROUBLESHOOTING.md` | how-to | ACTIVE 2026-10-23 | problemi noti e sintomi |
-| `docs/DEPLOY.md` | how-to | ACTIVE 2026-10-23 | installazione e aggiornamento |
+| `docs/CONFIGURATION.md` | reference | ACTIVE 2026-11-30 | `config.yaml` e i file di servizio |
+| `docs/OPERATIONS.md` | how-to | ACTIVE 2026-11-30 | operazioni ricorrenti |
+| `docs/TROUBLESHOOTING.md` | how-to | ACTIVE 2026-11-30 | problemi noti e sintomi |
+| `docs/DEPLOY.md` | how-to | ACTIVE 2026-11-30 | installazione e aggiornamento |
 
 ## Regole
 

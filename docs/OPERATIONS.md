@@ -80,14 +80,51 @@ Per lavorare su un servizio:
 docker compose stop emergency-stop
 ```
 
+## Log del downscaler e retention
+
+Un file per giorno: `logs/emergency-stop-YYYY-MM-DD.log` (dentro il container
+`/app/logs`). Insieme a stdout, dove finisce anche `docker logs`.
+
+```bash
+# il log di oggi
+tail -f /mnt/applicazioni/yml/docker/emergency-stop/logs/emergency-stop-$(date +%F).log
+
+# cosa c'e' e quanto pesa
+du -sh /mnt/applicazioni/yml/docker/emergency-stop/logs /mnt/applicazioni/yml/docker/emergency-stop/incidents
+```
+
+La retention (`retention.*` in `config.yaml`) cancella da sola:
+
+- i file di log piu' vecchi di `log_days` (30 giorni);
+- le cartelle `incidents/<timestamp>` piu' vecchie di `incident_days` (30);
+- i piu' vecchi quando il totale supera `max_total_mb` (2048 MB).
+
+Gira a ogni giro del loop, non a un'ora fissa: il primo controllo dopo
+mezzanotte fa la pulizia del giorno. La data si legge dal nome del file, non
+dal mtime. Con `DRY_RUN=true` non cancella niente: nel log trovi le righe
+`Retention [dry-run]: rimuoverei ...`.
+
+Per vedere cosa cancellerebbe senza aspettare:
+
+```bash
+find /mnt/applicazioni/yml/docker/emergency-stop/logs -name 'emergency-stop-*.log' -mtime +30
+find /mnt/applicazioni/yml/docker/emergency-stop/incidents -maxdepth 1 -type d -mtime +30
+```
+
 ## Leggere uno snapshot d'incidente
 
 ```
 incidents/<timestamp>/
-  ├── <container>.log     <- log nella finestra dell'incidente
+  ├── <container>.log     <- pre-incidente (pre_incident_min) + tutto l'incidente
   ├── metrics.json        <- iowait/load all'inizio e alla fine
-  └── summary.txt         <- durata, servizi fermati, ordine
+  └── summary.txt         <- durata, servizi fermati, container catturati
 ```
 
-`metrics.json` per l'andamento, `summary.txt` per il riepilogo, i `.log` per i
-dettagli.
+I `.log` contengono, per ogni container, la finestra di `pre_incident_min`
+minuti prima dell'inizio e poi tutte le righe prodotte fino alla chiusura
+dell'incidente: e' li' che si vede cosa stava facendo il servizio quando il
+server ha iniziato a soffrire. `metrics.json` per l'andamento, `summary.txt`
+per il riepilogo.
+
+Una riga `[cattura fallita: ...]` dentro un `.log` significa che `docker logs`
+non ha risposto per quel container: il motivo e' scritto li'.

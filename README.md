@@ -25,9 +25,11 @@ Tre cose che bloccano il servizio se non sono rispettate (verificate 24/10/26):
    (`incidents.dir` in `config.yaml`) sta sotto quel mount. Con `:ro` lo
    snapshot d'incidente muore con `EROFS` dentro `_close_incident` e il
    container parte in restart loop.
-2. **`/var/log/emergency-stop.log` deve essere un FILE** - se non esiste, Docker
-   lo crea come *directory* e il log handler fallisce. Se e' una directory:
-   `sudo rm -rf /var/log/emergency-stop.log && sudo touch /var/log/emergency-stop.log`.
+2. **La directory `logs/` deve esistere nella cartella di deploy** - il compose
+   monta `./logs:/app/logs`: il log e' un file per giorno
+   (`emergency-stop-YYYY-MM-DD.log`). Il vecchio bind sul singolo file
+   `/var/log/emergency-stop.log` non si usa piu': un file montato non si puo'
+   ruotare. Migrazione: `mkdir -p logs && sudo mv /var/log/emergency-stop.log logs/emergency-stop-legacy.log`.
 3. **Dopo aver editato il compose serve `docker compose down && docker compose up -d`** -
    `up -d` da solo stampa `Started` e riusa il container vecchio con la vecchia
    configurazione.
