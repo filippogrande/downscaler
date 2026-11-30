@@ -88,3 +88,36 @@ def test_cleanup_disabilitato_non_fa_nulla(module, tmp_path, monkeypatch):
 
     assert module.retention.cleanup(_config(tmp_path, enabled=False), NOW) == []
     assert vecchio.exists()
+
+
+def test_cleanup_non_tocca_i_path_attivi(module, tmp_path, monkeypatch):
+    """Il log del giorno e la cartella dell'incidente aperto non sono candidati del tetto."""
+    monkeypatch.setattr(module.config_mod, "LOG_DIR", tmp_path)
+    attivo = _log_file(tmp_path, 0)
+    attivo.write_text("x" * (700 * 1024))
+    vecchio = _log_file(tmp_path, 3)
+    vecchio.write_text("x" * (1500 * 1024))
+    incidents = tmp_path / "incidents"
+    incorso = incidents / "2026-11-30_00-01-00"
+    incorso.mkdir(parents=True)
+    (incorso / "radarr.log").write_text("x" * (700 * 1024))
+
+    config = _config(tmp_path, max_total_mb=1)
+    removed = module.retention.cleanup(config, NOW, keep=(attivo, incorso))
+
+    assert attivo.exists()
+    assert incorso.exists()
+    # il tetto si applica solo a quello che resta: il log di 3 giorni sparisce
+    assert removed == [vecchio]
+
+
+def test_cleanup_non_cancella_un_file_che_sembra_una_cartella(module, tmp_path, monkeypatch):
+    """Il match e' sul nome: ma solo le DIRECTORY sono candidate come incidenti."""
+    monkeypatch.setattr(module.config_mod, "LOG_DIR", tmp_path / "logs")
+    incidents = tmp_path / "incidents"
+    incidents.mkdir()
+    finto = incidents / "2026-10-01_03-00-00"
+    finto.write_text("non sono una cartella")
+
+    assert module.retention.cleanup(_config(tmp_path), NOW) == []
+    assert finto.exists()
