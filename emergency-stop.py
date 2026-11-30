@@ -144,9 +144,14 @@ def load_state() -> dict:
     return _load_state(STATE_PATH)
 
 
-def save_state(state: dict) -> None:
-    """Salva lo stato su STATE_PATH di questo modulo (patchabile dai test)."""
-    _save_state(state, STATE_PATH)
+def save_state(state: dict) -> bool:
+    """Salva lo stato su STATE_PATH e dice se ha scritto (patchabile dai test).
+
+    Il valore di ritorno non e' decorativo: `_stop_one` annulla lo stop di un
+    servizio se lo stato non si e' scritto, perche' altrimenti la finestra di
+    manutenzione resterebbe aperta in Kuma senza che nessuno lo sappia.
+    """
+    return _save_state(state, STATE_PATH)
 
 
 def health_check(services_list: list[dict], state: dict) -> None:
