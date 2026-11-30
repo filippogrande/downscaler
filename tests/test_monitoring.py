@@ -170,15 +170,12 @@ class KumaTimer:
         self.riprese.append((nome, quando))
 
 
-def test_resume_at_parte_dopo_l_attesa_bloccante(module, monkeypatch):
-    """Il timer Kuma non deve scadere mentre il giro dorme `restart_delay_sec`.
+def test_il_timer_kuma_parte_dall_istante_dello_start(module, monkeypatch):
+    """La scadenza si calcola dallo start, non da quando il giro si sveglia.
 
-    Il primo giro in cui la riconciliazione puo' girare e' dopo quel sleep piu'
-    l'attesa del loop: con `now + resume_delay` la scadenza sarebbe gia' passata
-    e il monitor resterebbe silenziato i 300s del sleep in piu' del dovuto.
+    Cosi' vale la regola scritta in config/docs (`start + resume_delay_sec`) e
+    un riavvio del processo durante l'attesa non allunga il silenzio.
     """
-    from datetime import timedelta
-
     monkeypatch.setattr(module.time, "sleep", lambda secondi: None)
     timer = KumaTimer()
     actions = module.monitoring.Actions(
@@ -202,5 +199,5 @@ def test_resume_at_parte_dopo_l_attesa_bloccante(module, monkeypatch):
         now,
     )
 
-    assert timer.riprese == [("jellyfin", now + timedelta(seconds=300))]
+    assert timer.riprese == [("jellyfin", now)]
     assert state["stopped_services"] == []
