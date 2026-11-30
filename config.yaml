@@ -28,6 +28,21 @@ telegram:
   bot_token: "INSERISCI_BOT_TOKEN"
   chat_id: "INSERISCI_CHAT_ID"
 
+kuma:
+  # Uptime Kuma: quando il downscaler ferma un servizio apre una finestra di
+  # manutenzione sui SOLI monitor elencati in `kuma_monitors` del file di
+  # servizio, e la chiude quando il servizio torna su. false = nessuna
+  # connessione a Kuma, nessuna finestra.
+  enabled: false
+  url: "http://10.0.0.5:3001"
+  username: "admin"
+  # Vuota = la password si legge da KUMA_PASSWORD (env del container):
+  # il file di config del server non sta nel repo, ma un segreto in un file
+  # e' comunque peggio di una variabile d'ambiente.
+  password: ""
+  timeout_sec: 10                 # timeout di connessione e delle chiamate socket.io
+  resume_delay_sec: 60            # attesa fra `compose start` e riapertura dei monitor
+
 incidents:
   enabled: true                 # cattura i log dei container durante l'incidente
   dir: "/mnt/applicazioni/yml/docker/emergency-stop/incidents"
