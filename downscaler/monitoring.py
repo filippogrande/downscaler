@@ -96,7 +96,10 @@ def get_glances_metrics(
 def update_window(window: deque, value: float, window_sec: int, sample_interval: int) -> float:
     """Aggiungi campione e calcola media mobile (finestra di window_sec secondi)."""
     window.append(value)
-    max_samples = window_sec // sample_interval
+    # Almeno un campione: con window_sec < sample_interval_sec il rapporto e' 0,
+    # la finestra si svuoterebbe e la media diventerebbe 0.0, cioe' "tutto ok"
+    # (non si fermerebbe piu' niente, e in recovery si riaccenderebbe tutto).
+    max_samples = max(1, window_sec // sample_interval)
     while len(window) > max_samples:
         window.popleft()
     return sum(window) / len(window) if window else 0.0
@@ -202,11 +205,9 @@ def handle_recovery(
 ) -> None:
     """Un passo della modalita' recovery: riavvia un servizio alla volta."""
     monitor = config["monitor"]
-    elapsed = (now - datetime.fromisoformat(state["recovery_started_at"])).total_seconds()
-    if elapsed < config["recovery"]["calm_duration_sec"]:
-        remaining = config["recovery"]["calm_duration_sec"] - elapsed
-        log.info(f"Recovery: ancora {remaining / 60:.0f} min prima del prossimo riavvio")
-        return
+    # La soglia si controlla PRIMA dell'attesa di calma: un picco durante i 5
+    # minuti deve riportare in monitor mode subito, altrimenti il downscaler
+    # ignora l'emergenza per tutto il resto dell'attesa.
     if _above_stop(avg_iowait, avg_load, monitor["stop_threshold"], monitor["load_stop_threshold"]):
         log.warning(
             f"Recovery: ancora sopra soglia (iowait_media={fmt_metric(avg_iowait)}, "
@@ -214,6 +215,11 @@ def handle_recovery(
         )
         state["mode"] = "monitor"
         actions.save(state)
+        return
+    elapsed = (now - datetime.fromisoformat(state["recovery_started_at"])).total_seconds()
+    if elapsed < config["recovery"]["calm_duration_sec"]:
+        remaining = config["recovery"]["calm_duration_sec"] - elapsed
+        log.info(f"Recovery: ancora {remaining / 60:.0f} min prima del prossimo riavvio")
         return
     iowait_ok = avg_iowait is None or avg_iowait < monitor["restart_threshold"]
     load_ok = avg_load is None or avg_load < monitor["load_restart_threshold"]
@@ -406,6 +412,10 @@ def _stop_one(config: dict, state: dict, service: dict, now: datetime, actions: 
     log.info(f"Tentativo stop: {service['name']}")
     if actions.kuma is not None:
         actions.kuma.open_for_service(service, now)
+        # `maintenance_id` deve stare su disco PRIMA dello stop: lo stop puo'
+        # durare 120s piu' 5s di attesa, e se il processo muore in quel tratto
+        # la finestra resterebbe aperta in Kuma senza che nessuno lo sappia.
+        actions.save(state)
     if not actions.stop(service):
         log.error(f"Stop {service['name']} fallito, il prossimo giro provaro' il successivo")
         if actions.kuma is not None:
