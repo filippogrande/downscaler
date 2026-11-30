@@ -71,6 +71,73 @@ docker compose pull && docker compose up -d
 Se un servizio deve restare escluso, usa `can_stop: false` — non un campo
 `enabled: false`, che non esiste e creerebbe un buco.
 
+## Attivare le finestre di manutenzione in Uptime Kuma
+
+Serve un utente di Kuma (non la API key: quella vale solo per `/metrics`) e
+Kuma 2 **senza 2FA** — con il 2FA il login scriptato chiederebbe il TOTP a ogni
+connessione.
+
+1. Nel `config.yaml` del deploy:
+
+   ```yaml
+   kuma:
+     enabled: true
+     url: "http://10.0.0.5:3001"
+     username: "admin"
+     password: ""          # vuota: si legge da KUMA_PASSWORD
+     resume_delay_sec: 60
+   ```
+
+2. Metti la password nell'ambiente del container, non nel file:
+   `KUMA_PASSWORD` nel compose del deploy (`environment:`), oppure nel `.env`
+   che usi per avviarlo. Il `config.yaml` del repo resta senza segreti.
+3. Nel file di servizio aggiungi i monitor da silenziare, con il **nome esatto**
+   che vedi in Kuma:
+
+   ```yaml
+   kuma_monitors:
+     - Jellyfin
+     - jellyfin-api
+   ```
+
+4. Riavvia il container per far leggere l'ambiente (`docker compose up -d`) e
+   guarda il log: al primo stop deve comparire
+   `Kuma: finestra di manutenzione #N aperta`, e alla riapertura
+   `Kuma: finestra di manutenzione #N chiusa e cancellata`.
+
+Per provare senza aspettare un incidente vero: `DRY_RUN=true` scrive solo
+`[dry-run] Kuma: aprirei la manutenzione per ...`, mentre
+`--simulate-iowait 96 --simulate-load 2` alza le metriche senza carico reale (ma
+in dry-run non tocca ne' Docker ne' Kuma).
+
+Se un nome di monitor non esiste, il log dice
+`il monitor 'X' di <servizio> non esiste` e quel monitor non viene silenziato:
+correggi `kuma_monitors`, non il codice.
+
+## Controllare le finestre di manutenzione aperte
+
+```bash
+# cosa crede il downscaler (id della finestra, servizi, scadenze)
+docker compose exec emergency-stop cat /app/state/state.json | python3 -m json.tool | sed -n '/"kuma"/,/}/p'
+
+# nel log: aperture, chiusure, "Kuma non raggiungibile", "finestra #N non esiste piu'"
+grep -i kuma /mnt/applicazioni/yml/docker/emergency-stop/logs/emergency-stop-$(date +%F).log
+```
+
+Cosa puo' succedere e cosa fare:
+
+- **Finestra aperta e servizi gia' su**: la riconciliazione la chiude al giro
+  successivo (al massimo 60s). Se resta, guarda il log: con Kuma irraggiungibile
+  il downscaler non tocca niente, per non rischiare di riaprire monitor a caso.
+- **Finestra cancellata a mano dalla UI**: va bene. Il giro successivo scrive
+  `la finestra #N non esiste piu' (cancellata a mano?): la dimentico` e smette di
+  inseguirla.
+- **Una pausa messa a mano su un monitor**: non viene mai toccata. Il downscaler
+  non chiama `pause_monitor`/`resume_monitor`: silenzia solo con la finestra che
+  ha aperto lui.
+- **Monitor sbagliato silenziato**: e' un errore di `kuma_monitors`, non un
+  rename indovinato dal downscaler. Correggi il file di servizio.
+
 ## Fermare il downscaler per lavorare su un servizio
 
 Chi spegne un servizio a mano lo vede riacceso dall'health-check entro 60s.
