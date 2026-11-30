@@ -136,7 +136,7 @@ def test_capture_appende_il_delta_e_usa_il_marker_per_container(module, monkeypa
     assert comandi[0][3:5] == ["--since", NOW.isoformat()]
     assert "--tail" not in comandi[0]
     # il marker avanza all'ultima riga SCRITTA, cosi' il giro dopo riparte da li'
-    assert state["log_capture"]["radarr-radarr-1"].startswith("2026-10-17T22:30:01")
+    assert state["log_capture"]["radarr-radarr-1"]["ts"].startswith("2026-10-17T22:30:01")
 
 
 def test_capture_troncata_tiene_la_testa_e_avanza_il_marker(module, monkeypatch, tmp_path):
@@ -156,7 +156,7 @@ def test_capture_troncata_tiene_la_testa_e_avanza_il_marker(module, monkeypatch,
     righe = (directory / "radarr-radarr-1.log").read_text().splitlines()
     assert len(righe) == 3
     assert righe[0].endswith("riga 100") and righe[-1].endswith("riga 102")
-    assert state["log_capture"]["radarr-radarr-1"] == righe[-1].split(" ", 1)[0]
+    assert state["log_capture"]["radarr-radarr-1"] == {"ts": righe[-1].split(" ", 1)[0], "skip": 1}
 
 
 def test_capture_senza_righe_nuove_avanza_il_marker_a_now(module, monkeypatch, tmp_path):
@@ -168,7 +168,7 @@ def test_capture_senza_righe_nuove_avanza_il_marker_a_now(module, monkeypatch, t
 
     module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW)
 
-    assert state["log_capture"]["radarr-radarr-1"] == NOW.isoformat()
+    assert state["log_capture"]["radarr-radarr-1"] == {"ts": NOW.isoformat(), "skip": 0}
     assert not (directory / "radarr-radarr-1.log").exists()
 
 
@@ -427,3 +427,91 @@ def test_metrics_conserva_anche_il_campione_di_inizio(module, monkeypatch, tmp_p
     campioni = json.loads((directory / "metrics.json").read_text())
     assert [campione["phase"] for campione in campioni] == ["start", "end"]
     assert campioni[0]["iowait"] == 95.0
+
+
+def _fake_docker_a_blocchi(blocchi):
+    """Finto docker: a ogni chiamata consuma il blocco successivo di righe."""
+    def fake(*args, **kwargs):
+        testo = blocchi.pop(0) if blocchi else ""
+        return SimpleNamespace(returncode=0, stdout=testo, stderr="")
+
+    return fake
+
+
+def test_arretrato_svuotato_alla_chiusura(module, monkeypatch, tmp_path):
+    """Alla chiusura si svuota l'arretrato: il "prossimo giro" dopo non esiste.
+
+    Con un servizio in loop di errori (piu' di log_max_lines righe a giro) la
+    sola passata finale lascerebbe fuori proprio la coda dell'incidente.
+    """
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=_righe(9)))
+    monkeypatch.setattr(module, "get_glances_metrics", lambda config: (1.0, 1.0))
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory), "incident_services": []}
+    config = _config(tmp_path, log_max_lines=3)
+
+    module.collect_incident_snapshot(config, _services()[:1], state, NOW, "end")
+
+    righe = (directory / "radarr-radarr-1.log").read_text().splitlines()
+    assert len(righe) == 9
+    assert righe[0].endswith("riga 0") and righe[-1].endswith("riga 8")
+
+
+def test_le_righe_gia_scritte_non_si_duplicano(module, monkeypatch, tmp_path):
+    """`--since` e' inclusivo: il contatore nel marker evita la riga ripetuta."""
+    stesso = _righe(2)
+    monkeypatch.setattr(module.subprocess, "run", _fake_docker_a_blocchi([stesso, stesso]))
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory)}
+
+    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW)
+    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW.replace(minute=32))
+
+    righe = (directory / "radarr-radarr-1.log").read_text().splitlines()
+    assert len(righe) == 2
+
+
+def test_scrittura_fallita_non_avanza_il_marker(module, monkeypatch, tmp_path):
+    """Disco pieno: se il file non si scrive, il marker resta fermo (niente buchi)."""
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=_righe(2)))
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory)}
+    vero_open = type(directory).open
+
+    def open_rotto(self, *args, **kwargs):
+        if str(self).endswith(".log"):
+            raise OSError(28, "No space left on device")
+        return vero_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(directory), "open", open_rotto)
+
+    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW)
+
+    assert state["log_capture"] == {}
+
+
+def test_state_senza_incident_dir_usa_l_orario_di_inizio(module, monkeypatch, tmp_path):
+    """state.json vecchio (senza incident_dir): la cattura non deve morire."""
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=_righe(1)))
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "log_capture": {"radarr-radarr-1": NOW.isoformat()}}
+
+    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW.replace(minute=31))
+
+    assert (directory / "radarr-radarr-1.log").exists()
+
+
+def test_log_max_lines_zero_non_perde_tutto(module, monkeypatch, tmp_path):
+    """Un tetto assurdo in config non deve azzerare la cattura in silenzio."""
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=_righe(3)))
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory)}
+
+    module.capture_incident_logs(_config(tmp_path, log_max_lines=0), _services()[:1], state, NOW)
+
+    assert len((directory / "radarr-radarr-1.log").read_text().splitlines()) >= 1
