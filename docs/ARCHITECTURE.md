@@ -161,9 +161,11 @@ e non tocca nient'altro. `pause_monitor` / `resume_monitor` non si chiamano mai.
   `requirements.txt`), utente + password; la API key del UI vale solo per
   `/metrics`. Mai nel SQLite di Kuma, nessuna modifica al suo codice.
 - **Credenziali**: `username` e `password` restano vuoti in `config.yaml` e si
-  leggono da `KUMA_USERNAME` / `KUMA_PASSWORD` (env del container). Un template
-  committato non deve contenere ne' l'una ne' l'altro; se mancano, non si apre
-  nessuna connessione (`credenziali mancanti` nel log).
+  leggono da `KUMA_USERNAME` / `KUMA_PASSWORD`. Il container non eredita
+  l'ambiente dell'host: le variabili arrivano dal `.env` accanto al compose
+  (`env_file: .env`), che e' in `.gitignore`. Un template committato non deve
+  contenere ne' l'una ne' l'altro; se mancano, non si apre nessuna connessione
+  (`credenziali mancanti` nel log).
 
 ## Log del downscaler
 
@@ -217,12 +219,16 @@ Da Glances 4.0 l'API e' `/api/4/`: la vecchia `/api/3/` non esiste piu' (rispond
 
 - L'immagine la builda GitHub Actions a ogni merge su `main` (`docker-push.yml`);
   il compose fa solo **pull** da Docker Hub. Nessun build locale.
-- `docker-compose.yml` ha valori letterali: niente `${...}`, niente `build:`,
-  niente `env_file`.
+- `docker-compose.yml` ha valori letterali per cio' che non e' segreto: niente
+  `${...}`, niente `build:`.
+- Le variabili che sono segreti (`KUMA_USERNAME`, `KUMA_PASSWORD`, ...) stanno
+  nel `.env` accanto al compose, che il container legge con `env_file: .env`;
+  il `.env` e' in `.gitignore` e non si committa. Il container non eredita
+  l'ambiente dell'host: senza `env_file` quelle variabili non arrivano.
 - `DRY_RUN: "true"` scritto letteralmente: il container gira, legge la metrica,
   stampa cosa farebbe e **non spegne niente**.
 - `config.yaml` e `services/` sono riletti a ogni giro (60s): modificarli non
-  richiede restart. Per cambiare `DRY_RUN` serve `docker compose up -d`.
+  richiede restart. Per cambiare `DRY_RUN` o il `.env` serve `docker compose up -d`.
 - Sul master il servizio gira come container + timer systemd (`OnUnitActiveSec=1min`).
 
 ## Sicurezza
@@ -231,7 +237,9 @@ Da Glances 4.0 l'API e' `/api/4/`: la vecchia `/api/3/` non esiste piu' (rispond
   `docker compose`. E' un accesso equivalente a root al daemon: voluto per
   spegnere gli altri servizi, va dichiarato come tale.
 - **Segreti**: nessun segreto nel repo. `config.yaml` contiene placeholder
-  (`INSERISCI_BOT_TOKEN`); il file committato non e' la configurazione reale.
+  (`INSERISCI_BOT_TOKEN`); i valori veri stanno nel `.env` del server, che e'
+  gitignored. `tests/test_credenziali_kuma.py` fallisce se qualcuno ricommitta
+  credenziali.
 - **Dipendenze**: `requirements.txt` usa `>=` o `==` con versioni minime esplicite.
 - **Confronto nomi container**: esatto, non per sottostringa: `sonarr` non deve
   mai risultare in esecuzione per colpa di `sonarr-anime`.
