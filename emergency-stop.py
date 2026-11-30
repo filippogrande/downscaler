@@ -16,6 +16,11 @@ Logica:
 5. Recovery graduale: un servizio ogni restart_delay, solo a metriche calate
 6. Notifiche Telegram: inizio downscale, inizio recovery, fine incidente
 7. Snapshot incidente: log e metriche salvati su disco per analisi post-incidente
+8. Uptime Kuma: prima di ogni stop si apre una finestra di manutenzione sui
+   soli monitor elencati in `kuma_monitors` del servizio; si chiude dopo il
+   riavvio (attesa `kuma.resume_delay_sec`) o subito se lo stop/lo start
+   fallisce. La riconciliazione di ogni giro chiude solo le finestre aperte
+   dal downscaler: una pausa messa a mano dall'utente non si tocca mai.
 
 Dentro il container (mount dal compose):
   config:   /app/config.yaml
@@ -79,6 +84,7 @@ from downscaler.monitoring import (
     get_glances_metrics,
     health_check as _monitoring_health_check,
 )
+from downscaler.kuma import KumaWindow
 # I test chiamano module.update_window: il nome deve esistere nel namespace di
 # questo modulo anche se il codice non lo usa.
 from downscaler.monitoring import update_window  # noqa: F401
@@ -239,7 +245,7 @@ def check_service_files(services_list: list[dict], config: dict) -> bool:
 check_service_files.selftest = False
 
 
-def _build_actions() -> Actions:
+def _build_actions(kuma: KumaWindow | None = None) -> Actions:
     """Effetti collaterali del ciclo, risolti nel namespace di questo modulo."""
     return Actions(
         save=save_state,
@@ -249,6 +255,7 @@ def _build_actions() -> Actions:
         snapshot=collect_incident_snapshot,
         report=send_incident_report,
         sample=get_glances_metrics,
+        kuma=kuma,
     )
 
 
@@ -296,15 +303,36 @@ def main() -> None:
     state = _normalize_state(load_state())
     if config_mod.DRY_RUN:
         log.info("=== DRY-RUN: nessuna azione reale verra' eseguita ===")
+    kuma = make_kuma_window(config, state)
+    try:
+        _cycle(config, services_list, state, args, kuma)
+    finally:
+        # La connessione socket.io va chiusa a mano, e ogni giro e' un processo
+        # nuovo: senza questa chiusura il processo non esce.
+        kuma.close()
 
+
+def make_kuma_window(config: dict, state: dict) -> KumaWindow:
+    """La finestra Kuma del giro. Wrapper: i test la sostituiscono con un finto."""
+    return KumaWindow(config, state)
+
+
+def _cycle(
+    config: dict, services_list: list[dict], state: dict, args: argparse.Namespace, kuma: KumaWindow
+) -> None:
+    """Il corpo di un giro: retention, health check, riconciliazione, decisione."""
     # Retention: prima di tutto il resto, cosi' gira anche se le metriche non
     # si leggono (il giro viene saltato dopo). Non tocca il log del giorno ne'
     # la cartella dell'incidente in corso (aperti in scrittura).
     cleanup_logs(config, state, datetime.now())
 
     health_check(services_list, state)
-    actions = _build_actions()
+    actions = _build_actions(kuma)
     now = datetime.now()
+    # Riconciliazione Kuma PRIMA delle metriche: le finestre scadute e quelle
+    # orfane vanno chiuse anche quando Glances non risponde, che e' proprio il
+    # caso in cui il server e' sotto stress.
+    kuma.reconcile(now)
     # Cattura PRIMA delle metriche: se Glances non risponde il giro finisce
     # qui sotto, e la cattura dei log non deve fermarsi proprio quando il
     # server e' sotto stress (che e' il caso in cui serve).
