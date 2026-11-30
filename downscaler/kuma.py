@@ -69,10 +69,11 @@ def connect_kuma(config: dict) -> UptimeKumaApi:
 
 
 def _window(state: dict) -> dict:
-    """La sezione `kuma` dello stato, completata con le chiavi mancanti.
+    """La sezione `kuma` dello stato, completata e ripulita dai tipi sbagliati.
 
-    Uno stato scritto da una versione precedente non ha questa sezione: senza
-    il completamento il primo accesso solleva KeyError a ogni giro.
+    Uno stato scritto da una versione precedente non ha questa sezione, e uno
+    scritto a mano puo' avere `pending: null`: senza questo controllo il primo
+    `dict(None)` farebbe morire il giro a ogni esecuzione.
     """
     defaults = config_mod.STATE_DEFAULTS["kuma"]
     window = state.get("kuma")
@@ -81,7 +82,12 @@ def _window(state: dict) -> dict:
         state["kuma"] = window
         return window
     for key, value in defaults.items():
-        window.setdefault(key, copy.deepcopy(value))
+        # I default a `None` (l'id della finestra) non si toccano: li scrive Kuma
+        # e qualunque valore va bene.
+        if value is None:
+            continue
+        if not isinstance(window.get(key), type(value)):
+            window[key] = copy.deepcopy(value)
     return window
 
 
@@ -172,7 +178,7 @@ class KumaWindow:
         if not ids:
             return
         window = _window(self.state)
-        if self._ensure_window(api, window, now) is None:
+        if self._ensure_window(api, window, now, service["name"]) is None:
             return
         previous = window["pending"].get(service["name"]) or {}
         pending = dict(window["pending"])
@@ -204,19 +210,29 @@ class KumaWindow:
                 log.error(f"Kuma: {len(found)} monitor si chiamano {name!r}: non silenzio nessuno dei due")
         return ids
 
-    def _ensure_window(self, api: UptimeKumaApi, window: dict, now: datetime) -> int | None:
-        """Id della finestra aperta, creandola se non c'e'. None se Kuma risponde strano."""
+    def _ensure_window(
+        self, api: UptimeKumaApi, window: dict, now: datetime, service_label: str = "il servizio"
+    ) -> int | None:
+        """Id della finestra aperta, creandola se non c'e'. None se Kuma non collabora."""
         if window["maintenance_id"] is not None:
             return window["maintenance_id"]
-        result = api.add_maintenance(
-            title=f"downscaler {now:%Y-%m-%d %H:%M}",
-            description=(
-                "Finestra aperta da Emergency Stop: i servizi di questa finestra sono spenti "
-                "per carico sul server. Si chiude da sola quando tornano su."
-            ),
-            strategy=MaintenanceStrategy.MANUAL,
-            active=True,
-        )
+        try:
+            result = api.add_maintenance(
+                title=f"downscaler {now:%Y-%m-%d %H:%M}",
+                description=(
+                    "Finestra aperta da Emergency Stop: i servizi di questa finestra sono spenti "
+                    "per carico sul server. Si chiude da sola quando tornano su."
+                ),
+                strategy=MaintenanceStrategy.MANUAL,
+                active=True,
+            )
+        except KUMA_ERRORS as exc:
+            # Senza questa cattura un timeout usciva da handle_monitor e, con
+            # `set -e` nell'entrypoint, uccideva il loop del container proprio
+            # durante l'emergenza. Il servizio si ferma lo stesso, senza
+            # finestra: meglio il rumore di oggi che il downscaler morto.
+            log.error(f"Kuma: finestra non creata ({exc}): {service_label} si ferma senza manutenzione")
+            return None
         mid = result.get("maintenanceID") if isinstance(result, dict) else None
         if mid is None:
             log.error(f"Kuma: risposta inattesa ad addMaintenance: {result!r}")
@@ -231,7 +247,7 @@ class KumaWindow:
 
         Non e' uno `sleep`: ogni giro del loop e' un processo nuovo, quindi la
         scadenza va nello stato (`resume_at`) e la chiusura la fa la
-        riconciliazione del giro che la trova scaduta.
+        riconciliazione del primo giro che la trova passata.
         """
         entry = _window(self.state)["pending"].get(service_name)
         if entry is None:
@@ -254,11 +270,15 @@ class KumaWindow:
         pending = dict(window["pending"])
         pending.pop(service_name)
         # Lo stato cambia solo se Kuma accetta il nuovo elenco: altrimenti
-        # direbbe "riaperto" mentre il monitor e' ancora silenziato, e nessun
-        # giro successivo lo toglierebbe piu' (la riconciliazione lavora sui
-        # `pending`).
+        # direbbe "riaperto" mentre il monitor e' ancora silenziato.
         if self._sync(api, window, reason, pending):
             log.info(f"Kuma: riapro i monitor di {service_name} ({reason})")
+            return
+        # Kuma non ha accettato: si segna il servizio come "da riaprire" cosi'
+        # la riconciliazione lo toglie anche se resta in `stopped_services`
+        # (start fallito: il servizio e' giu' e l'alert deve partire). Senza
+        # questa marca il giro dopo riapplicherebbe il silenzio all'infinito.
+        window["pending"][service_name]["released"] = True
 
     def release_all(self, reason: str = "fine incidente") -> None:
         """Chiude la finestra intera: nessun monitor resta silenziato."""
@@ -359,13 +379,18 @@ class KumaWindow:
         Il `pop` lo fa `_sync` quando Kuma ha accettato il nuovo elenco: fatto
         qui, un errore transitorio (socket caduto, timeout) perderebbe il
         servizio e il suo monitor resterebbe silenziato per tutto il resto del
-        fermo degli altri servizi, perche' nessun giro lo rimetterebbe in
-        pending.
+        fermo degli altri servizi.
         """
         window = _window(self.state)
         stopped = set(self.state.get("stopped_services") or [])
         pending = dict(window["pending"])
         for name, entry in window["pending"].items():
+            if entry.get("released"):
+                # Chiusura gia' chiesta e rifiutata da Kuma: si riprova anche se
+                # il servizio e' ancora in `stopped_services` (start fallito).
+                pending.pop(name)
+                log.info(f"Kuma: {name} marcato da riaprire (chiusura rimandata), riprovo")
+                continue
             if name in stopped:
                 if entry["resume_at"] is not None:
                     # Tornato giu' dopo uno start riuscito: il timer non ha piu' senso.
@@ -382,14 +407,14 @@ class KumaWindow:
         """True se il servizio puo' tornare a notificare.
 
         Senza `resume_at` il servizio non e' piu' fermo: si riapre subito. Una
-        scadenza illeggibile vale come scaduta, altrimenti quel monitor
-        resterebbe silenziato per sempre.
+        scadenza illeggibile o di tipo sbagliato (stato manomesso) vale come
+        scaduta, altrimenti quel monitor resterebbe silenziato per sempre.
         """
         raw = entry.get("resume_at")
         if raw is None:
             return True
         try:
             return now >= datetime.fromisoformat(raw)
-        except ValueError:
+        except (TypeError, ValueError):
             log.error(f"Kuma: resume_at illeggibile ({raw!r}), riapro i monitor")
             return True
