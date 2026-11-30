@@ -1,0 +1,370 @@
+"""Finestre di manutenzione Uptime Kuma per i servizi fermati dal downscaler.
+
+Perche' una finestra di manutenzione e non la pausa del monitor: la pausa la
+mette anche l'utente a mano, e il downscaler non puo' distinguere le due. La
+finestra invece la crea il downscaler e il suo id sta in `state.json`: la
+riconciliazione chiude solo quello che ha aperto lui, e non tocca mai la pausa
+manuale di un monitor (qui `pause_monitor` / `resume_monitor` non si chiamano
+proprio).
+
+Una finestra per incidente: contiene i monitor di tutti i servizi fermati e si
+restringe man mano che i servizi tornano su: i monitor che escono vengono
+toltati dalla finestra. Quando non resta nessun monitor la finestra viene messa
+in pausa e cancellata.
+
+Chi non ha `kuma_monitors` nel file di servizio non viene mai toccato: la
+mappatura e' esplicita di proposito, perche' indovinare il servizio dal nome del
+monitor silenzierebbe quello sbagliato.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+from socketio.exceptions import SocketIOError
+from uptime_kuma_api import MaintenanceStrategy, UptimeKumaApi, UptimeKumaException
+from uptime_kuma_api.exceptions import Timeout as KumaTimeout
+
+from downscaler import config as config_mod
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+log = config_mod.log
+
+# Messaggio di errore: una costante, non una stringa dentro il `raise` (EM101).
+# Nome senza "password" nel nome: bandit lo leggerebbe come segreto hardcoded.
+CREDENZIALI_ASSENTI = "password mancante (kuma.password o KUMA_PASSWORD)"
+
+# Come Kuma puo' mancare: connessione/login falliti (UptimeKumaException),
+# chiamata in timeout, socket caduto, rete. In quel caso il giro prosegue senza
+# aprire ne' chiudere niente: il caso peggiore e' il rumore di oggi, mai il
+# silenzio di un alert.
+KUMA_ERRORS = (UptimeKumaException, KumaTimeout, SocketIOError, OSError)
+
+
+def connect_kuma(config: dict) -> UptimeKumaApi:
+    """Client autenticato su Kuma. Solleva uno di `KUMA_ERRORS` se non ci parla.
+
+    La API key del UI non serve qui: l'API di scrittura e' socket.io e vuole
+    utente + password (quella chiave vale solo per `/metrics`).
+    La password si legge dal config o, se vuota, da `KUMA_PASSWORD`: cosi' non
+    serve scriverla in un file che si committa.
+    """
+    kuma = config["kuma"]
+    password = kuma.get("password") or os.environ.get("KUMA_PASSWORD", "")
+    if not password:
+        raise UptimeKumaException(CREDENZIALI_ASSENTI)
+    api = UptimeKumaApi(kuma["url"], timeout=float(kuma.get("timeout_sec", 10)))
+    try:
+        api.login(kuma.get("username", ""), password)
+    except KUMA_ERRORS:
+        api.disconnect()
+        raise
+    return api
+
+
+def _window(state: dict) -> dict:
+    """La sezione `kuma` dello stato, completata con le chiavi mancanti.
+
+    Uno stato scritto da una versione precedente non ha questa sezione: senza
+    il completamento il primo accesso solleva KeyError a ogni giro.
+    """
+    defaults = config_mod.STATE_DEFAULTS["kuma"]
+    window = state.get("kuma")
+    if not isinstance(window, dict):
+        window = copy.deepcopy(defaults)
+        state["kuma"] = window
+        return window
+    for key, value in defaults.items():
+        window.setdefault(key, copy.deepcopy(value))
+    return window
+
+
+def _silenced_ids(window: dict) -> list[int]:
+    """Gli id dei monitor attualmente nella finestra, senza duplicati."""
+    return sorted({monitor_id for entry in window["pending"].values() for monitor_id in entry["monitor_ids"]})
+
+
+def _monitor_index(monitors: list[dict]) -> dict[str, list[int]]:
+    """Indice nome -> id dei monitor. Un nome duplicato resta duplicato."""
+    index: dict[str, list[int]] = {}
+    for monitor in monitors:
+        index.setdefault(monitor.get("name"), []).append(monitor.get("id"))
+    return index
+
+
+class KumaWindow:
+    """La finestra di manutenzione del downscaler: apre, restringe, chiude.
+
+    Il client si costruisce alla prima chiamata che serve davvero: un giro
+    senza servizi da silenziare non apre nessuna connessione a Kuma.
+    """
+
+    def __init__(
+        self, config: dict, state: dict, connect: Callable[[dict], UptimeKumaApi] | None = None
+    ) -> None:
+        """`connect(config) -> client` e' iniettabile: i test usano un finto."""
+        self.config = config
+        self.state = state
+        self._connect = connect or connect_kuma
+        self._api = None
+        self._unreachable = False
+
+    # -- connessione ----------------------------------------------------
+    def enabled(self) -> bool:
+        """True se la feature e' attiva in config e c'e' un URL."""
+        kuma = self.config.get("kuma") or {}
+        return bool(kuma.get("enabled")) and bool(kuma.get("url"))
+
+    def _client(self) -> UptimeKumaApi | None:
+        """Il client, o None se Kuma non e' configurato o non risponde.
+
+        Dopo il primo errore non si ritenta nello stesso giro: ogni tentativo
+        costa il timeout intero e il giro ha altro da fare.
+        """
+        if self._unreachable or not self.enabled():
+            return None
+        if self._api is not None:
+            return self._api
+        try:
+            self._api = self._connect(self.config)
+        except KUMA_ERRORS as exc:
+            log.error(f"Uptime Kuma non raggiungibile: {exc} - proseguo senza finestre di manutenzione")
+            self._unreachable = True
+            return None
+        return self._api
+
+    def close(self) -> None:
+        """Chiude la connessione: la libreria la tiene viva, e il processo esce."""
+        if self._api is None:
+            return
+        try:
+            self._api.disconnect()
+        except KUMA_ERRORS as exc:
+            log.warning(f"Kuma: errore chiudendo la connessione: {exc}")
+        self._api = None
+
+    # -- apertura -------------------------------------------------------
+    def open_for_service(self, service: dict, now: datetime) -> None:
+        """Silenzia i monitor del servizio. Va chiamata PRIMA dello stop.
+
+        Aperta dopo, il monitor puo' accorgersi del down nel mezzo e notificare
+        un guasto che il downscaler sta gestendo di proposito.
+        """
+        names = list(service.get("kuma_monitors") or [])
+        if not names:
+            return
+        if config_mod.DRY_RUN:
+            log.info(f"[dry-run] Kuma: aprirei la manutenzione per {service['name']} ({', '.join(names)})")
+            return
+        if not self.enabled():
+            log.warning(f"Kuma non configurato: {service['name']} viene fermato senza finestra di manutenzione")
+            return
+        api = self._client()
+        if api is None:
+            return
+        ids = self._resolve(api, service["name"], names)
+        if not ids:
+            return
+        window = _window(self.state)
+        if self._ensure_window(api, window, now) is None:
+            return
+        previous = window["pending"].get(service["name"]) or {}
+        window["pending"][service["name"]] = {
+            "monitors": sorted({*names, *(previous.get("monitors") or [])}),
+            "monitor_ids": sorted({*ids, *(previous.get("monitor_ids") or [])}),
+            "resume_at": None,
+        }
+        self._sync(api, window, f"apertura su {service['name']}")
+
+    def _resolve(self, api: UptimeKumaApi, service_name: str, names: list[str]) -> list[int]:
+        """Nomi dei monitor -> id, senza indovinare: nome assente = errore nel log."""
+        try:
+            index = _monitor_index(api.get_monitors())
+        except KUMA_ERRORS as exc:
+            log.error(f"Kuma: impossibile leggere i monitor ({exc}): {service_name} resta non silenziato")
+            return []
+        ids: list[int] = []
+        for name in names:
+            found = index.get(name) or []
+            if len(found) == 1:
+                ids.append(found[0])
+            elif not found:
+                log.error(
+                    f"Kuma: il monitor {name!r} di {service_name} non esiste - "
+                    "correggi kuma_monitors nel file di servizio"
+                )
+            else:
+                log.error(f"Kuma: {len(found)} monitor si chiamano {name!r}: non silenzio nessuno dei due")
+        return ids
+
+    def _ensure_window(self, api: UptimeKumaApi, window: dict, now: datetime) -> int | None:
+        """Id della finestra aperta, creandola se non c'e'. None se Kuma risponde strano."""
+        if window["maintenance_id"] is not None:
+            return window["maintenance_id"]
+        result = api.add_maintenance(
+            title=f"downscaler {now:%Y-%m-%d %H:%M}",
+            description=(
+                "Finestra aperta da Emergency Stop: i servizi di questa finestra sono spenti "
+                "per carico sul server. Si chiude da sola quando tornano su."
+            ),
+            strategy=MaintenanceStrategy.MANUAL,
+            active=True,
+        )
+        mid = result.get("maintenanceID") if isinstance(result, dict) else None
+        if mid is None:
+            log.error(f"Kuma: risposta inattesa ad addMaintenance: {result!r}")
+            return None
+        window["maintenance_id"] = mid
+        log.info(f"Kuma: finestra di manutenzione #{mid} aperta")
+        return mid
+
+    # -- chiusura -------------------------------------------------------
+    def schedule_resume(self, service_name: str, now: datetime) -> None:
+        """Avvia il timer di riapertura dei monitor di un servizio riavviato.
+
+        Non e' uno `sleep`: ogni giro del loop e' un processo nuovo, quindi la
+        scadenza va nello stato (`resume_at`) e la chiusura la fa la
+        riconciliazione del giro che la trova scaduta.
+        """
+        entry = _window(self.state)["pending"].get(service_name)
+        if entry is None:
+            return
+        delay = int(self.config["kuma"].get("resume_delay_sec", 60))
+        entry["resume_at"] = (now + timedelta(seconds=delay)).isoformat()
+        log.info(f"Kuma: monitor di {service_name} restano silenziati per altri {delay}s")
+
+    def release(self, service_name: str, reason: str) -> None:
+        """Toglie i monitor di un servizio dalla finestra (chiude se resta vuota)."""
+        window = _window(self.state)
+        if service_name not in window["pending"]:
+            return
+        if config_mod.DRY_RUN:
+            log.info(f"[dry-run] Kuma: chiuderei la manutenzione di {service_name} ({reason})")
+            return
+        api = self._client()
+        if api is None:
+            return
+        window["pending"].pop(service_name)
+        log.info(f"Kuma: riapro i monitor di {service_name} ({reason})")
+        self._sync(api, window, reason)
+
+    def release_all(self, reason: str = "fine incidente") -> None:
+        """Chiude la finestra intera: nessun monitor resta silenziato."""
+        window = _window(self.state)
+        if not window["pending"]:
+            return
+        if config_mod.DRY_RUN:
+            log.info(f"[dry-run] Kuma: chiuderei la manutenzione dell'incidente ({reason})")
+            return
+        api = self._client()
+        if api is None:
+            return
+        window["pending"].clear()
+        self._sync(api, window, reason)
+
+    def _sync(self, api: UptimeKumaApi, window: dict, what: str) -> None:
+        """Riallinea la finestra ai `pending`: monitor rimasti, o chiusura se vuota.
+
+        Lo stato si tocca solo dopo una chiamata riuscita: se Kuma cade a meta',
+        il giro successivo ritrova la finestra e riprova invece di dimenticarla.
+        """
+        mid = window["maintenance_id"]
+        if mid is None:
+            return
+        ids = _silenced_ids(window)
+        try:
+            if ids:
+                api.add_monitor_maintenance(mid, [{"id": monitor_id} for monitor_id in ids])
+                return
+            api.pause_maintenance(mid)
+            api.delete_maintenance(mid)
+        except KUMA_ERRORS as exc:
+            log.error(f"Kuma: {what} non applicato sulla finestra #{mid} ({exc}), riprovo al prossimo giro")
+            return
+        window["maintenance_id"] = None
+        log.info(f"Kuma: finestra di manutenzione #{mid} chiusa e cancellata ({what})")
+
+    # -- riconciliazione ------------------------------------------------
+    def reconcile(self, now: datetime) -> None:
+        """Chiude quello che il downscaler ha aperto e non serve piu'.
+
+        Regola unica: nessun monitor silenziato senza un servizio fermo dal
+        downscaler. Una finestra che non e' nostra (`maintenance_id` assente
+        dallo stato) non viene mai toccata.
+        """
+        window = _window(self.state)
+        if window["maintenance_id"] is None and not window["pending"]:
+            return
+        if config_mod.DRY_RUN:
+            log.info("[dry-run] Kuma: riconciliazione saltata")
+            return
+        api = self._client()
+        if api is None:
+            return
+        if not self._still_in_kuma(api, window):
+            return
+        released = self._release_finished(now)
+        if not released and window["pending"]:
+            return
+        self._sync(api, window, "riconciliazione")
+
+    def _still_in_kuma(self, api: UptimeKumaApi, window: dict) -> bool:
+        """True se la nostra finestra esiste ancora; se e' sparita la dimentico.
+
+        Cancellarla a mano dalla UI e' legittimo: i monitor sono gia' tornati
+        attivi, quindi basta smettere di credere di averla aperta.
+        """
+        mid = window["maintenance_id"]
+        if mid is None:
+            return True
+        try:
+            maintenances = api.get_maintenances()
+        except KUMA_ERRORS as exc:
+            log.error(f"Kuma: impossibile elencare le manutenzioni ({exc}), non tocco nulla")
+            return False
+        if any(item.get("id") == mid for item in maintenances):
+            return True
+        log.warning(f"Kuma: la finestra #{mid} non esiste piu' (cancellata a mano?): la dimentico")
+        window["maintenance_id"] = None
+        window["pending"].clear()
+        return False
+
+    def _release_finished(self, now: datetime) -> bool:
+        """Toglie i servizi tornati su o non piu' fermi. True se qualcosa e' cambiato."""
+        window = _window(self.state)
+        stopped = set(self.state.get("stopped_services") or [])
+        released = False
+        for name, entry in list(window["pending"].items()):
+            if name in stopped:
+                if entry["resume_at"] is not None:
+                    # Tornato giu' dopo uno start riuscito: il timer non ha piu' senso.
+                    entry["resume_at"] = None
+                continue
+            if not self._expired(entry, now):
+                continue
+            window["pending"].pop(name)
+            log.info(f"Kuma: {name} non e' piu' fermo dal downscaler, riapro i suoi monitor")
+            released = True
+        return released
+
+    @staticmethod
+    def _expired(entry: dict, now: datetime) -> bool:
+        """True se il servizio puo' tornare a notificare.
+
+        Senza `resume_at` il servizio non e' piu' fermo: si riapre subito. Una
+        scadenza illeggibile vale come scaduta, altrimenti quel monitor
+        resterebbe silenziato per sempre.
+        """
+        raw = entry.get("resume_at")
+        if raw is None:
+            return True
+        try:
+            return now >= datetime.fromisoformat(raw)
+        except ValueError:
+            log.error(f"Kuma: resume_at illeggibile ({raw!r}), riapro i monitor")
+            return True
