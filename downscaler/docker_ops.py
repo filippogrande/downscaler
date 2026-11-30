@@ -70,13 +70,18 @@ def _compose_cmd(service: dict) -> list[str]:
 
 
 def stop_service(service: dict, is_running: Callable[[dict], bool] | None = None) -> bool:
-    """Ferma un servizio con docker compose down (mai in --dry-run).
+    """Ferma un servizio con `docker compose stop` (mai in --dry-run).
+
+    `stop` e NON `down`: `down` distrugge il container e con lui il suo log
+    (json-file), quindi durante l'incidente i log del servizio non sarebbero
+    piu' leggibili ne' catturabili. `stop` lascia il container al suo posto e
+    `start` lo riaccende in un secondo, senza ricreare niente sotto carico.
 
     `is_running` e' iniettato: i test patchano il nome a livello di modulo
     di emergency-stop, non questa funzione.
     """
     check = is_running or is_service_running
-    cmd = _compose_cmd(service) + ["down"]
+    cmd = _compose_cmd(service) + ["stop"]
     if config_mod.DRY_RUN:
         log.info(f"[dry-run] STOP: {service['name']} -> {' '.join(cmd)}")
         return True
@@ -87,22 +92,42 @@ def stop_service(service: dict, is_running: Callable[[dict], bool] | None = None
         return False
     time.sleep(5)
     if check(service):
-        log.error(f"{service['name']} ancora attivo dopo down!")
+        log.error(f"{service['name']} ancora attivo dopo stop!")
         return False
     log.info(f"OK {service['name']} spento correttamente")
     return True
 
 
 def start_service(service: dict) -> bool:
-    """Riaccende un servizio con docker compose up -d (mai in --dry-run)."""
-    cmd = _compose_cmd(service) + ["up", "-d"]
+    """Riaccende un servizio con `docker compose start` (mai in --dry-run).
+
+    `start` riusa il container esistente: i log restano e non si ricrea nulla.
+    Se il container non esiste piu' (rimosso a mano, `docker prune`) o
+    l'immagine e' sparita, si ripiega su `up -d`: il container viene ricreato
+    e il suo log riparte da zero, e lo si dice nel log.
+    """
+    cmd = _compose_cmd(service) + ["start"]
     if config_mod.DRY_RUN:
         log.info(f"[dry-run] START: {service['name']} -> {' '.join(cmd)}")
         return True
     log.info(f"START: {service['name']} -> {' '.join(cmd)}")
     result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+    if result.returncode == 0:
+        log.info(f"OK {service['name']} riavviato")
+        return True
+    log.warning(
+        f"`compose start` fallito per {service['name']} ({result.stderr.strip()}): "
+        f"provo `up -d` (container ricreato, log del container azzerati)"
+    )
+    return _recreate_service(service)
+
+
+def _recreate_service(service: dict) -> bool:
+    """Ripiego: ricrea il container con `docker compose up -d`."""
+    cmd = _compose_cmd(service) + ["up", "-d"]
+    result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         log.error(f"Errore start {service['name']}: {result.stderr}")
         return False
-    log.info(f"OK {service['name']} riavviato")
+    log.info(f"OK {service['name']} riavviato (container ricreato)")
     return True
