@@ -97,7 +97,9 @@ La retention (`retention.*` in `config.yaml`) cancella da sola:
 
 - i file di log piu' vecchi di `log_days` (30 giorni);
 - le cartelle `incidents/<timestamp>` piu' vecchie di `incident_days` (30);
-- i piu' vecchi quando il totale supera `max_total_mb` (2048 MB).
+- i piu' vecchi quando il totale supera `max_total_mb` (2048 MB), contando
+  anche il log del giorno e l'incidente in corso (che pero' non si toccano:
+  se sforano da soli il log lo dichiara).
 
 Gira a ogni giro del loop, non a un'ora fissa: il primo controllo dopo
 mezzanotte fa la pulizia del giorno. La data si legge dal nome del file, non
@@ -123,13 +125,23 @@ incidents/<timestamp>/
 I `.log` contengono, per ogni container, la finestra di `pre_incident_min`
 minuti prima dell'inizio e poi tutte le righe prodotte fino alla chiusura
 dell'incidente: e' li' che si vede cosa stava facendo il servizio quando il
-server ha iniziato a soffrire. Ogni riga porta il timestamp di docker, quindi
-si correla con `logs/emergency-stop-YYYY-MM-DD.log`.
+server ha iniziato a soffrire. La finestra viene scritta subito DOPO il primo
+stop (il rimedio non aspetta la diagnosi) e i log dei servizi fermati ci sono
+comunque, perche' si usa `docker compose stop`, non `down`.
+
+I timestamp delle righe sono quelli di docker, quindi in **UTC**: per leggerli
+con l'ora italiana aggiungi 1 ora (2 con l'ora legale). Il nome della cartella e
+il log del downscaler sono invece in ora locale.
 
 Una riga `[cattura fallita: ...]` dentro un `.log` significa che `docker logs`
-non ha risposto per quel container in quel giro: il motivo e' scritto li' e
-quel tratto non viene riletto.
+non ha risposto per quel container in quel giro: il motivo e' scritto li' e il
+tratto viene riletto appena il daemon risponde (il marker di quel container non
+avanza).
 
-Se un servizio scrive moltissimo, la cattura di un singolo giro si ferma a
-`incidents.log_max_lines` righe (default 2000) e nel log compare
-`Cattura <container>: troncata a N righe in questo giro`.
+Se un servizio scrive moltissimo, un singolo giro si ferma a
+`incidents.log_max_lines` righe (default 2000) per container e nel log del
+downscaler compare `Cattura <container>: N righe in questo giro, il resto al
+prossimo`. Non si perde niente: le righe in eccesso arrivano al giro successivo.
+Nella finestra iniziale, dove il "prossimo giro" non esiste, si tengono le
+ultime `log_max_lines` righe e il file inizia con
+`[... N righe precedenti non salvate: tetto di ... righe]`.

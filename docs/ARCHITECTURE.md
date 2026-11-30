@@ -40,14 +40,17 @@ che risolvono i nomi nel suo namespace, cosi' i test possono patcharli.
    dry-run elenca soltanto). Gira anche quando le metriche non si leggono.
 2. **Health check**: ogni 60s riavvia i servizi residenti non spenti dal sistema
    (salta gli `one_shot` e quelli con `can_restart: false`).
-3. **Campionamento**: legge iowait e load da Glances; se nessuna e' leggibile il
+3. **Cattura dell'incidente**: se un incidente e' aperto, appende ai file le
+   righe nuove. Viene PRIMA del campionamento: se Glances non risponde il giro
+   finisce qui sotto, e la cattura non deve fermarsi proprio quando il server
+   e' sotto stress.
+4. **Campionamento**: legge iowait e load da Glances; se nessuna e' leggibile il
    giro viene **saltato** (non si decide nulla: usare `0.0` significherebbe "tutto ok").
-4. **Media mobile**: i campioni sono accumulati in una finestra (`window_sec`,
+5. **Media mobile**: i campioni sono accumulati in una finestra (`window_sec`,
    default 2 min) e la media aggiorna lo stato.
-5. **Decisione**: `handle_monitor()` se lo stato e' `monitor`, `handle_recovery()`
-   se e' `recovery`. Se un incidente e' aperto, prima di decidere si appendono
-   ai file dell'incidente le righe di log nuove.
-6. **Salvataggio**: lo stato aggiornato e' scritto in `state.json` (mai in dry-run).
+6. **Decisione**: `handle_monitor()` se lo stato e' `monitor`, `handle_recovery()`
+   se e' `recovery`.
+7. **Salvataggio**: lo stato aggiornato e' scritto in `state.json` (mai in dry-run).
 
 ## Macchina a stati
 
@@ -86,24 +89,34 @@ incidents/2026-10-17_22-30-15/
 ```
 
 - **Inizio** (`collect_incident_snapshot(..., "start")`): crea la cartella e
-  scrive per ogni container gli ultimi `pre_incident_min` minuti (default 10).
-  Se in quella finestra il container non ha scritto nulla, salva la coda di
-  `pre_incident_lines` righe (default 10).
+  scrive le metriche del momento. NON scarica i log: in emergenza il primo stop
+  non deve aspettare la diagnosi. La cartella scelta viene salvata in
+  `state.json` (`incident_dir`), cosi' la chiusura scrive nella stessa.
+- **Finestra pre-incidente** (`... "pre"`, subito dopo il primo tentativo di
+  stop): per ogni container gli ultimi `pre_incident_min` minuti (default 10),
+  troncati alle ultime `log_max_lines` righe. Se nella finestra il container
+  non ha scritto nulla, salva la coda di `pre_incident_lines` righe (default 10).
+  I log restano disponibili perche' i servizi si fermano con `stop`, non `down`.
 - **Durante** (`capture_incident_logs`): a ogni giro appende solo le righe
-  prodotte dopo l'ultima cattura (`docker logs --since`), al massimo
-  `log_max_lines` righe per container per giro; il marker `log_capture_since`
-  in `state.json` dice da dove ripartire, perche' ogni giro e' un processo
-  nuovo.
-- **Timestamp**: ogni riga catturata ha il timestamp di docker (`--timestamps`),
-  quindi si correla con il log del downscaler.
-- **Fine**: ultima passata e chiusura, poi la cattura si ferma. Se nessun
-  servizio e' stato fermato, l'incidente si chiude lo stesso appena le metriche
-  rientrano: altrimenti resterebbe aperto per sempre.
+  successive al marker di QUEL container (`state.json`, chiave `log_capture`),
+  al massimo `log_max_lines` righe per container per giro. Il marker e' per
+  container perche' ogni giro e' un processo nuovo e un container lento non
+  deve far perdere le righe degli altri.
+- **Troncamento**: oltre il tetto si tengono le PRIME N righe del giro e il
+  marker si sposta sull'ultima riga scritta: la coda arriva al giro successivo,
+  quindi non si perde niente (al massimo una riga ripetuta).
+- **Timestamp**: ogni riga ha il timestamp di docker (`--timestamps`), che e'
+  **UTC** (RFC 3339, es. `2026-10-17T20:30:15.123456789Z`) mentre nomi delle
+  cartelle e log del downscaler sono in ora locale: per correlare serve
+  convertire (in Italia +1 o +2 ore).
+- **Fine**: ultima passata e chiusura, poi la cattura si ferma e i marker sono
+  azzerati. Se nessun servizio e' stato fermato, l'incidente si chiude lo stesso
+  appena le metriche rientrano: altrimenti resterebbe aperto per sempre.
 - **Non si salva lo storico**: solo la finestra attorno all'incidente. Salvare
   tutto vorrebbe dire riempire il disco con un servizio in loop di errori.
 - **Cattura fallita**: se `docker logs` non risponde, il file dell'incidente
-  contiene la riga `[cattura fallita: ...]`: quel tratto non viene riletto, ma
-  il buco e' dichiarato.
+  contiene la riga `[cattura fallita: ...]` (una volta sola per container): il
+  marker non avanza, quindi al giro buono quel tratto viene riletto.
 - **Report Telegram**: alla fine dell'incidente.
 
 ## Log del downscaler
@@ -113,8 +126,9 @@ dall'host come directory (`./logs`). Con il bind su un singolo file, ruotare
 significherebbe rinominare il file montato: resta agganciato all'inode vecchio
 e le scritture successive finiscono dentro il container, invisibili sull'host.
 
-Il container ha `TZ=Europe/Rome` (e `tzdata` nell'immagine): nomi dei file,
-timestamp degli incidenti e `--since` di docker usano l'ora locale, non UTC.
+Il container ha `TZ=Europe/Rome` (e `tzdata` nell'immagine): nomi dei file e
+orari del downscaler sono in ora locale. I timestamp dentro i `.log` degli
+incidenti sono quelli di docker, quindi in UTC.
 
 ## Retention
 
@@ -131,11 +145,17 @@ lascerebbe le scritture su un inode senza nome) e la cartella dell'incidente in
 corso (si perderebbe la cattura per il resto dell'incidente). Sono esclusi
 esplicitamente da `cleanup(..., keep=...)`.
 
+Il tetto vale sullo spazio **occupato**: i protetti contano nel totale, ma non
+si toccano. Se da soli sforano il tetto non si cancella altro e il log lo dice
+(`... non sono cancellabili`): meglio un tetto sforato e dichiarato che una
+cattura persa.
+
 La data si legge dal **nome**, non dal mtime: un file toccato oggi non deve
 sembrare nuovo, e un incidente lungo non deve sembrare recente per il mtime
-della cartella. L'operazione e' idempotente e costa un listdir: la pulizia del
-giorno e' fatta al primo controllo dopo mezzanotte. In `DRY_RUN` non cancella
-niente, elenca soltanto cosa toglierebbe.
+della cartella. L'operazione e' idempotente e costa uno `stat()` per elemento
+piu' una scansione non ricorsiva delle cartelle: la pulizia del giorno e' fatta
+al primo controllo dopo mezzanotte. In `DRY_RUN` non cancella niente, elenca
+soltanto cosa toglierebbe.
 
 ## Metriche Glances
 
