@@ -10,6 +10,7 @@
 | Servizi gestiti | `services/<nome>.yaml` (nel deploy) / `examples/services/` (nel repo) | a ogni giro |
 | Flag `DRY_RUN` | `docker-compose.yml` -> `environment.DRY_RUN` | solo all'avvio |
 | Fuso orario | `docker-compose.yml` -> `environment.TZ` (`Europe/Rome`) | solo all'avvio |
+| Credenziali Uptime Kuma | env del container: `KUMA_USERNAME`, `KUMA_PASSWORD` | a ogni giro |
 
 Il file `config.yaml` nel repo contiene i placeholder (`INSERISCI_BOT_TOKEN`):
 non e' la configurazione reale del server.
@@ -57,10 +58,15 @@ e la chiude quando il servizio torna su.
 |---|---|---|
 | `enabled` | apre/chiude le finestre. `false` = nessuna connessione a Kuma | `false` |
 | `url` | URL di Kuma, es. `http://10.0.0.5:3001` | vuoto |
-| `username` | utente del UI di Kuma (serve un utente, non la API key) | vuoto |
-| `password` | password. **Vuota = si legge da `KUMA_PASSWORD`** (env del container) | vuoto |
+| `username` | utente del UI di Kuma (serve un utente, non la API key). **Vuoto = `KUMA_USERNAME`** | vuoto |
+| `password` | password. **Vuota = `KUMA_PASSWORD`** | vuoto |
 | `timeout_sec` | timeout di connessione e delle chiamate socket.io | `10` |
 | `resume_delay_sec` | attesa fra `compose start` e riapertura dei monitor | `60` |
+
+Le credenziali **non stanno nel repo**: `username` e `password` sono vuoti nel
+template e i valori veri arrivano da `KUMA_USERNAME` / `KUMA_PASSWORD` nell'env
+del container. Se una delle due manca, il downscaler non si connette e lo scrive
+nel log (`credenziali mancanti`): nessun tentativo a vuoto.
 
 La API key creata nel UI di Kuma **non** funziona qui: vale solo per `/metrics`.
 L'API di scrittura e' socket.io e vuole utente + password (Kuma 2 senza 2FA: con
