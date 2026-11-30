@@ -313,6 +313,11 @@ class KumaWindow:
         Regola unica: nessun monitor silenziato senza un servizio fermo dal
         downscaler. Una finestra che non e' nostra (`maintenance_id` assente
         dallo stato) non viene mai toccata.
+
+        Si risincronizza a ogni giro in cui c'e' una finestra, anche se il
+        pending non e' cambiato: lo stato non viene mai scritto senza la
+        conferma di Kuma, quindi questa e' l'unica via per riprovare un
+        `add_monitor_maintenance` fallito al giro prima.
         """
         window = _window(self.state)
         if window["maintenance_id"] is None and not window["pending"]:
@@ -325,10 +330,7 @@ class KumaWindow:
             return
         if not self._still_in_kuma(api, window):
             return
-        released = self._release_finished(now)
-        if not released and window["pending"]:
-            return
-        self._sync(api, window, "riconciliazione")
+        self._sync(api, window, "riconciliazione", self._release_finished(now))
 
     def _still_in_kuma(self, api: UptimeKumaApi, window: dict) -> bool:
         """True se la nostra finestra esiste ancora; se e' sparita la dimentico.
@@ -351,23 +353,29 @@ class KumaWindow:
         window["pending"].clear()
         return False
 
-    def _release_finished(self, now: datetime) -> bool:
-        """Toglie i servizi tornati su o non piu' fermi. True se qualcosa e' cambiato."""
+    def _release_finished(self, now: datetime) -> dict:
+        """Il pending senza i servizi tornati su. Non tocca lo stato.
+
+        Il `pop` lo fa `_sync` quando Kuma ha accettato il nuovo elenco: fatto
+        qui, un errore transitorio (socket caduto, timeout) perderebbe il
+        servizio e il suo monitor resterebbe silenziato per tutto il resto del
+        fermo degli altri servizi, perche' nessun giro lo rimetterebbe in
+        pending.
+        """
         window = _window(self.state)
         stopped = set(self.state.get("stopped_services") or [])
-        released = False
-        for name, entry in list(window["pending"].items()):
+        pending = dict(window["pending"])
+        for name, entry in window["pending"].items():
             if name in stopped:
                 if entry["resume_at"] is not None:
                     # Tornato giu' dopo uno start riuscito: il timer non ha piu' senso.
-                    entry["resume_at"] = None
+                    pending[name] = {**entry, "resume_at": None}
                 continue
             if not self._expired(entry, now):
                 continue
-            window["pending"].pop(name)
+            pending.pop(name)
             log.info(f"Kuma: {name} non e' piu' fermo dal downscaler, riapro i suoi monitor")
-            released = True
-        return released
+        return pending
 
     @staticmethod
     def _expired(entry: dict, now: datetime) -> bool:
