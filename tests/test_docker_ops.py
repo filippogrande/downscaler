@@ -191,12 +191,8 @@ def test_start_service_errore_restituisce_false(module, monkeypatch, servizio):
 def test_stop_service_timeout_con_container_fermo_e_un_successo(module, monkeypatch, servizio):
     """Timeout di docker compose ma il container e' fermo: lo stop e' riuscito."""
     monkeypatch.setattr(module, "DRY_RUN", False)
-
-    def fake_run(*args, **kwargs):
-        raise _timeout()
-
-    monkeypatch.setattr(module.subprocess, "run", fake_run)
-    monkeypatch.setattr(module, "is_service_running", lambda s: False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", list)
 
     assert module.stop_service(servizio("radarr")) is True
 
@@ -204,7 +200,16 @@ def test_stop_service_timeout_con_container_fermo_e_un_successo(module, monkeypa
 def test_stop_service_timeout_con_container_attivo_restituisce_false(module, monkeypatch, servizio):
     monkeypatch.setattr(module, "DRY_RUN", False)
     monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
-    monkeypatch.setattr(module, "is_service_running", lambda s: True)
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", lambda: ["radarr-app-1"])
+
+    assert module.stop_service(servizio("radarr")) is False
+
+
+def test_stop_service_timeout_con_stato_ignoto_e_un_fallimento(module, monkeypatch, servizio):
+    """Se nemmeno `docker ps` risponde lo stato e' ignoto: NON e' uno stop riuscito."""
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", lambda: None)
 
     assert module.stop_service(servizio("radarr")) is False
 

@@ -121,3 +121,31 @@ def test_cleanup_non_cancella_un_file_che_sembra_una_cartella(module, tmp_path, 
 
     assert module.retention.cleanup(_config(tmp_path), NOW) == []
     assert finto.exists()
+
+
+def test_tetto_conta_anche_i_file_protetti(module, tmp_path, monkeypatch):
+    """Il tetto e' sullo spazio occupato: il file protetto conta, ma non si tocca."""
+    monkeypatch.setattr(module.config_mod, "LOG_DIR", tmp_path)
+    protetto = _log_file(tmp_path, 0)
+    protetto.write_text("x" * (900 * 1024))
+    vecchio = _log_file(tmp_path, 3)
+    vecchio.write_text("x" * (400 * 1024))
+
+    removed = module.retention.cleanup(_config(tmp_path, max_total_mb=1), NOW, keep=(protetto,))
+
+    assert removed == [vecchio]
+    assert protetto.exists()
+
+
+def test_tetto_sforato_dai_protetti_lo_dichiara(module, tmp_path, monkeypatch, caplog):
+    """Se i protetti da soli sforano il tetto, non si cancella nulla e lo si dice."""
+    monkeypatch.setattr(module.config_mod, "LOG_DIR", tmp_path)
+    protetto = _log_file(tmp_path, 0)
+    protetto.write_text("x" * (1200 * 1024))
+
+    with caplog.at_level("WARNING", logger="emergency-stop"):
+        removed = module.retention.cleanup(_config(tmp_path, max_total_mb=1), NOW, keep=(protetto,))
+
+    assert removed == []
+    assert protetto.exists()
+    assert "non sono cancellabili" in caplog.text
