@@ -162,3 +162,30 @@ accesso solleva `KeyError` e il container va in loop.
 
 Il config locale non aveva le chiavi aggiunte dopo. `_merge_defaults()` le
 aggiunge dai `DEFAULTS`: aggiorna `config.yaml` o lascia fare ai default.
+
+## Uptime Kuma: "non raggiungibile", finestre che restano aperte
+
+**Sintomo**: nel log `Uptime Kuma non raggiungibile: ... - proseguo senza finestre
+di manutenzione`, e i servizi fermati restano monitorati (notifiche come prima).
+
+**Cause**: URL sbagliato, Kuma spento, utente/password errati, 2FA attivo
+(con il 2FA il login scriptato non passa), oppure `kuma.enabled: false`.
+Se il messaggio e' `credenziali mancanti`, `KUMA_USERNAME` o `KUMA_PASSWORD` non
+sono arrivate al container: il downscaler non tenta nemmeno la connessione.
+La API key del UI non serve: vale solo per `/metrics`. Il downscaler **non**
+interrompe il giro: meglio il rumore di oggi che un alert silenziato.
+
+**Sintomo**: una finestra di manutenzione resta aperta nella UI con i servizi
+gia' su.
+
+**Verifica**: `state.json` -> `kuma.maintenance_id` e `kuma.pending`. Se
+`pending` e' vuoto la riconciliazione la chiude al giro successivo (max 60s).
+Se resta, la causa e' quasi sempre Kuma irraggiungibile: lo stato non viene
+riscritto apposta, cosi' il giro dopo riprova invece di perdere traccia della
+finestra. Cancellarla a mano dalla UI e' sicuro: il downscaler la dimentica e lo
+scrive nel log (`non esiste piu' (cancellata a mano?)`).
+
+**Sintomo**: `il monitor 'X' di <servizio> non esiste`.
+
+E' un errore di `kuma_monitors`, non del codice: il nome deve essere **esatto**
+come in Kuma. Nessun monitor viene indovinato dal nome del container.
