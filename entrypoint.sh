@@ -6,7 +6,7 @@
 # L'intervallo del loop e' check_interval_sec in config.yaml (una sola fonte).
 #
 # Argomenti singoli (per test con `docker run --rm ...`):
-#   --validate | --dry-run | --selftest
+#   --validate | --dry-run | --no-dry-run | --selftest
 #   -> esegue una corsa singola e esce.
 # Senza argomenti: loop infinito.
 
@@ -23,7 +23,7 @@ else
 fi
 
 case "${1:-}" in
-    --validate|--dry-run|--selftest)
+    --validate|--dry-run|--no-dry-run|--selftest)
         exec python3 /app/emergency-stop.py "$@"
         ;;
 esac
