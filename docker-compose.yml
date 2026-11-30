@@ -7,9 +7,17 @@ services:
     # Gira ininterrotto (loop dentro entrypoint.sh).
     # DRY_RUN=true di default: non spegne/riaccende NIENTE, stampa solo cosa farebbe.
     restart: unless-stopped
-    # Valori letterali, niente interpolazione ${...}, nessun .env.
     # Per farlo lavorare davvero: DRY_RUN: "false" qui, poi docker compose up -d.
+    # Le variabili che sono segreti (KUMA_USERNAME, KUMA_PASSWORD, ...) NON
+    # stanno qui: il container legge il `.env` che sta accanto a questo file
+    # (copialo da `.env.example`). Il `.env` e' in `.gitignore`.
+    # Senza questo env_file l'ambiente dell'host non entra nel container e il
+    # codice che legge os.environ non riceve niente.
+    env_file:
+      - .env
     environment:
+      # Qui solo valori NON segreti, letterali: niente ${...} (un'interpolazione
+      # non risolta diventerebbe una stringa vuota e non si vedrebbe).
       DRY_RUN: "true"
       # Ora locale anche nel container: nomi dei file di log, timestamp degli
       # incidenti e `--since` di docker sono coerenti con l'orologio dell'host.
