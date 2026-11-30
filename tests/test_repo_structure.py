@@ -117,13 +117,40 @@ def test_nessun_compose_con_placeholder_nella_struttura():
     services = compose.get("services", {})
 
     assert "build" not in compose, "il compose deve solo pullare, non buildare"
-    assert "env_file" not in compose, "il compose non deve usare env_file"
 
     for name, service in services.items():
         assert "$" not in str(service.get("environment", {})), (
             f"{name}: valori letterali, niente interpolazione"
         )
         assert "build" not in service, f"{name}: deve solo pullare"
+
+
+def test_il_compose_legge_le_variabili_dal_dot_env():
+    """Le credenziali arrivano dal `.env`, non dal file committato.
+
+    Il container non eredita l'ambiente dell'host: senza `env_file` le
+    variabili impostate sul server non entrano nel container, e il codice che
+    legge `os.environ` non riceve niente (integrazione muta, senza errori
+    visibili). `env_file: .env` e' il meccanismo usato.
+    """
+    compose = yaml.safe_load((REPO / "docker-compose.yml").read_text())
+    services = compose.get("services", {})
+
+    assert services, "il compose non definisce servizi"
+    for name, service in services.items():
+        env_file = service.get("env_file") or []
+        if isinstance(env_file, str):
+            env_file = [env_file]
+        assert ".env" in env_file, f"{name}: manca `env_file: .env`"
+
+
+def test_il_dot_env_col_segreto_non_e_committato():
+    """`.env` deve stare in `.gitignore` e non esistere nel repo."""
+    voci = [riga.strip() for riga in (REPO / ".gitignore").read_text().splitlines()]
+
+    assert ".env" in voci, ".env (con le credenziali) deve essere ignorato da git"
+    assert not (REPO / ".env").exists(), "nel repo non deve esserci un .env con valori veri"
+    assert (REPO / ".env.example").is_file(), "il template resta versionato"
 
 
 def test_kuma_monitors_negli_esempi_e_una_lista_di_nomi():
@@ -149,9 +176,10 @@ def test_un_servizio_che_non_si_ferma_non_dichiara_monitor():
 
 
 def test_config_del_repo_non_contiene_la_password_di_kuma():
-    """Il config committato e' un template: la password vive nell'env del server."""
+    """Il config committato e' un template: le credenziali vivono nel .env."""
     data = yaml.safe_load((REPO / "config.yaml").read_text())
 
+    assert data["kuma"]["username"] == "", "l'utente di Kuma non va committato"
     assert data["kuma"]["password"] == "", "la password di Kuma non va committata"
     assert data["kuma"]["resume_delay_sec"] > 0
 
