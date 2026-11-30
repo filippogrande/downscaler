@@ -85,17 +85,17 @@ def _window(state: dict) -> dict:
     return window
 
 
-def _silenced_ids(window: dict) -> list[int]:
-    """Gli id dei monitor attualmente nella finestra, senza duplicati."""
-    return sorted({monitor_id for entry in window["pending"].values() for monitor_id in entry["monitor_ids"]})
-
-
 def _monitor_index(monitors: list[dict]) -> dict[str, list[int]]:
     """Indice nome -> id dei monitor. Un nome duplicato resta duplicato."""
     index: dict[str, list[int]] = {}
     for monitor in monitors:
         index.setdefault(monitor.get("name"), []).append(monitor.get("id"))
     return index
+
+
+def _silenced_ids(pending: dict) -> list[int]:
+    """Gli id dei monitor elencati in `pending`, senza duplicati."""
+    return sorted({monitor_id for entry in pending.values() for monitor_id in entry["monitor_ids"]})
 
 
 class KumaWindow:
@@ -175,12 +175,13 @@ class KumaWindow:
         if self._ensure_window(api, window, now) is None:
             return
         previous = window["pending"].get(service["name"]) or {}
-        window["pending"][service["name"]] = {
+        pending = dict(window["pending"])
+        pending[service["name"]] = {
             "monitors": sorted({*names, *(previous.get("monitors") or [])}),
             "monitor_ids": sorted({*ids, *(previous.get("monitor_ids") or [])}),
             "resume_at": None,
         }
-        self._sync(api, window, f"apertura su {service['name']}")
+        self._sync(api, window, f"apertura su {service['name']}", pending)
 
     def _resolve(self, api: UptimeKumaApi, service_name: str, names: list[str]) -> list[int]:
         """Nomi dei monitor -> id, senza indovinare: nome assente = errore nel log."""
@@ -250,9 +251,14 @@ class KumaWindow:
         api = self._client()
         if api is None:
             return
-        window["pending"].pop(service_name)
-        log.info(f"Kuma: riapro i monitor di {service_name} ({reason})")
-        self._sync(api, window, reason)
+        pending = dict(window["pending"])
+        pending.pop(service_name)
+        # Lo stato cambia solo se Kuma accetta il nuovo elenco: altrimenti
+        # direbbe "riaperto" mentre il monitor e' ancora silenziato, e nessun
+        # giro successivo lo toglierebbe piu' (la riconciliazione lavora sui
+        # `pending`).
+        if self._sync(api, window, reason, pending):
+            log.info(f"Kuma: riapro i monitor di {service_name} ({reason})")
 
     def release_all(self, reason: str = "fine incidente") -> None:
         """Chiude la finestra intera: nessun monitor resta silenziato."""
@@ -265,30 +271,40 @@ class KumaWindow:
         api = self._client()
         if api is None:
             return
-        window["pending"].clear()
-        self._sync(api, window, reason)
+        self._sync(api, window, reason, {})
 
-    def _sync(self, api: UptimeKumaApi, window: dict, what: str) -> None:
-        """Riallinea la finestra ai `pending`: monitor rimasti, o chiusura se vuota.
+    def _sync(self, api: UptimeKumaApi, window: dict, what: str, pending: dict | None = None) -> bool:
+        """Applica a Kuma l'elenco dei monitor di `pending` (default: quello attuale).
 
-        Lo stato si tocca solo dopo una chiamata riuscita: se Kuma cade a meta',
+        `add_monitor_maintenance` sul server Kuma SOSTITUISCE l'elenco dei
+        monitor della finestra (l'handler fa DELETE + insert di quelli passati):
+        passando il set rimasto, i monitor che escono tornano a notificare.
+
+        Lo stato si tocca SOLO dopo una chiamata riuscita: se Kuma cade a meta',
         il giro successivo ritrova la finestra e riprova invece di dimenticarla.
         """
+        proposed = window["pending"] if pending is None else pending
         mid = window["maintenance_id"]
         if mid is None:
-            return
-        ids = _silenced_ids(window)
+            # Nessuna finestra aperta: niente da fare su Kuma, lo stato si allinea.
+            window["pending"] = proposed
+            return True
+        ids = _silenced_ids(proposed)
         try:
             if ids:
                 api.add_monitor_maintenance(mid, [{"id": monitor_id} for monitor_id in ids])
-                return
-            api.pause_maintenance(mid)
-            api.delete_maintenance(mid)
+            else:
+                api.pause_maintenance(mid)
+                api.delete_maintenance(mid)
         except KUMA_ERRORS as exc:
             log.error(f"Kuma: {what} non applicato sulla finestra #{mid} ({exc}), riprovo al prossimo giro")
-            return
+            return False
+        window["pending"] = proposed
+        if ids:
+            return True
         window["maintenance_id"] = None
         log.info(f"Kuma: finestra di manutenzione #{mid} chiusa e cancellata ({what})")
+        return True
 
     # -- riconciliazione ------------------------------------------------
     def reconcile(self, now: datetime) -> None:
