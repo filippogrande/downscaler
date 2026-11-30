@@ -29,6 +29,7 @@ resta scritto nel log del downscaler.
 | `downscaler/state.py` | `state.json` e notifiche Telegram |
 | `downscaler/incidents.py` | cattura dei log dell'incidente, metriche, summary, report |
 | `downscaler/retention.py` | cancellazione di log e incidenti oltre le soglie |
+| `downscaler/kuma.py` | finestre di manutenzione Uptime Kuma dei servizi fermati |
 | `entrypoint.sh` | avvio del container: corsa singola o loop infinito |
 
 La logica vera vive in `downscaler/`: l'entry point contiene `main()` e i wrapper
@@ -40,17 +41,20 @@ che risolvono i nomi nel suo namespace, cosi' i test possono patcharli.
    dry-run elenca soltanto). Gira anche quando le metriche non si leggono.
 2. **Health check**: ogni 60s riavvia i servizi residenti non spenti dal sistema
    (salta gli `one_shot` e quelli con `can_restart: false`).
-3. **Cattura dell'incidente**: se un incidente e' aperto, appende ai file le
+3. **Riconciliazione Kuma**: chiude le finestre di manutenzione scadute o rimaste
+   orfane. Sta PRIMA delle metriche: deve girare anche quando Glances non
+   risponde, che e' proprio il caso in cui il server e' sotto stress.
+4. **Cattura dell'incidente**: se un incidente e' aperto, appende ai file le
    righe nuove. Viene PRIMA del campionamento: se Glances non risponde il giro
    finisce qui sotto, e la cattura non deve fermarsi proprio quando il server
    e' sotto stress.
-4. **Campionamento**: legge iowait e load da Glances; se nessuna e' leggibile il
+5. **Campionamento**: legge iowait e load da Glances; se nessuna e' leggibile il
    giro viene **saltato** (non si decide nulla: usare `0.0` significherebbe "tutto ok").
-5. **Media mobile**: i campioni sono accumulati in una finestra (`window_sec`,
+6. **Media mobile**: i campioni sono accumulati in una finestra (`window_sec`,
    default 2 min) e la media aggiorna lo stato.
-6. **Decisione**: `handle_monitor()` se lo stato e' `monitor`, `handle_recovery()`
+7. **Decisione**: `handle_monitor()` se lo stato e' `monitor`, `handle_recovery()`
    se e' `recovery`.
-7. **Salvataggio**: lo stato aggiornato e' scritto in `state.json` (mai in dry-run).
+8. **Salvataggio**: lo stato aggiornato e' scritto in `state.json` (mai in dry-run).
 
 ## Macchina a stati
 
@@ -118,6 +122,48 @@ incidents/2026-10-17_22-30-15/
   contiene la riga `[cattura fallita: ...]` (una volta sola per container): il
   marker non avanza, quindi al giro buono quel tratto viene riletto.
 - **Report Telegram**: alla fine dell'incidente.
+
+## Uptime Kuma: silenziare solo cio' che si spegne
+
+Su ~50 servizi il downscaler ne ferma 10-15: **tutti gli altri devono continuare
+a monitorare**. Se il downscaler lavora il server e' sotto stress, quindi i
+servizi che stanno su 24h possono cadere davvero e devono notificare: niente
+silenziamento globale, niente finestra "di incidente" larga.
+
+Per questo il silenziamento e' una **finestra di manutenzione** (non una pausa
+del monitor): la pausa la mette anche l'utente a mano e il downscaler non puo'
+distinguere le due. La finestra invece la crea lui e il suo id sta in
+`state.json` (`kuma.maintenance_id`), quindi la riconciliazione sa cosa ha aperto
+e non tocca nient'altro. `pause_monitor` / `resume_monitor` non si chiamano mai.
+
+- **Chi viene silenziato**: solo i monitor elencati in `kuma_monitors` nel file
+  di servizio. Chi non ha il campo non viene mai toccato, quindi i
+  `can_stop: false` restano fuori per default.
+- **Ordine**: apri la finestra -> `compose stop`. Se lo stop fallisce la finestra
+  si richiude subito. Aperta dopo lo stop, il check di Kuma puo' cadere nel
+  mezzo e notificare un guasto che stiamo gestendo.
+- **Riavvio**: `compose start` -> `kuma.resume_delay_sec` (60s) -> riapertura dei
+  monitor. Il timer **non e' uno sleep**: ogni giro del loop e' un processo
+  nuovo, quindi la scadenza va nello stato (`kuma.pending[<servizio>].resume_at`)
+  e la chiusura la fa la riconciliazione del giro che la trova scaduta.
+  Se lo start fallisce non si aspetta: il servizio e' giu', l'alert deve partire.
+- **Una finestra per incidente**: contiene i monitor di tutti i servizi fermati e
+  si restringe quando uno torna su (i suoi monitor escono dalla finestra). Quando
+  resta vuota viene messa in pausa e cancellata.
+- **Regola unica della riconciliazione**: nessun monitor silenziato senza un
+  servizio fermo dal downscaler. Una finestra che non risulta aperta da lui
+  (`maintenance_id` assente nello stato) non viene toccata. Se l'utente cancella
+  la finestra dalla UI, il downscaler la dimentica (i monitor sono gia' attivi).
+- **Kuma irraggiungibile**: si logga e si prosegue senza aprire ne' chiudere
+  niente. Lo stato non viene riscritto, quindi il giro successivo riprova. Il
+  caso peggiore e' il rumore di oggi, mai il silenzio di un alert.
+- **Scritture**: solo socket.io via `uptime-kuma-api2` (pinnata in
+  `requirements.txt`), utente + password; la API key del UI vale solo per
+  `/metrics`. Mai nel SQLite di Kuma, nessuna modifica al suo codice.
+- **Credenziali**: `username` e `password` restano vuoti in `config.yaml` e si
+  leggono da `KUMA_USERNAME` / `KUMA_PASSWORD` (env del container). Un template
+  committato non deve contenere ne' l'una ne' l'altro; se mancano, non si apre
+  nessuna connessione (`credenziali mancanti` nel log).
 
 ## Log del downscaler
 
