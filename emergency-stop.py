@@ -63,6 +63,7 @@ import requests  # noqa: F401
 from downscaler import config as config_mod
 from downscaler import docker_ops, monitoring, retention, services
 from downscaler.config import CONFIG_PATH, SERVICES_DIR, STATE_PATH, _merge_defaults, _normalize_state
+from downscaler.config import daily_log_path
 # I test leggono module.DEFAULTS: il nome deve esistere in questo modulo.
 from downscaler.config import DEFAULTS  # noqa: F401
 from downscaler.docker_ops import is_service_running as _docker_is_service_running
@@ -72,6 +73,7 @@ from downscaler.docker_ops import _which  # noqa: F401
 from downscaler.incidents import (
     capture_incident_logs as _capture_incident_logs,
     collect_incident_snapshot as _collect_incident_snapshot,
+    incident_dir as _incident_dir,
     send_incident_report as _send_incident_report,
 )
 from downscaler.monitoring import (
@@ -176,9 +178,22 @@ def capture_incident_logs(config: dict, services_list: list[dict], state: dict, 
     _capture_incident_logs(config, services_list, state, now)
 
 
-def cleanup_logs(config: dict, now: datetime) -> None:
+def _active_paths(config: dict, state: dict) -> tuple[Path, ...]:
+    """Path aperti in scrittura adesso: la retention non deve mai toccarli."""
+    paths = [daily_log_path()]
+    raw = state.get("incident_start")
+    if raw:
+        try:
+            paths.append(_incident_dir(config, datetime.fromisoformat(raw)))
+        except ValueError:
+            log.error(f"incident_start illeggibile ({raw!r}): nessuna cartella attiva da proteggere")
+    return tuple(paths)
+
+
+def cleanup_logs(config: dict, state: dict, now: datetime) -> None:
     """Retention: cancella i log oltre le soglie (in dry-run elenca soltanto)."""
-    removed = retention.cleanup(config, now, dry_run=config_mod.DRY_RUN)
+    keep = _active_paths(config, state)
+    removed = retention.cleanup(config, now, dry_run=config_mod.DRY_RUN, keep=keep)
     if removed:
         azione = "da rimuovere" if config_mod.DRY_RUN else "rimossi"
         log.info(f"Retention: {len(removed)} elementi {azione}")
@@ -280,8 +295,9 @@ def main() -> None:
         log.info("=== DRY-RUN: nessuna azione reale verra' eseguita ===")
 
     # Retention: prima di tutto il resto, cosi' gira anche se le metriche non
-    # si leggono (il giro viene saltato dopo) e non dipende da nessuno stato.
-    cleanup_logs(config, datetime.now())
+    # si leggono (il giro viene saltato dopo). Non tocca il log del giorno ne'
+    # la cartella dell'incidente in corso (aperti in scrittura).
+    cleanup_logs(config, state, datetime.now())
 
     health_check(services_list, state)
     actions = _build_actions()

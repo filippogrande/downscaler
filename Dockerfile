@@ -11,7 +11,9 @@ FROM python:3.14-alpine
 #          interpreta `compose` come un comando suo (17/10/26).
 #          Serve anche `docker-cli-compose`.
 # bash: comodo per i test manuali (`docker compose run --rm ... sh`).
-RUN apk add --no-cache docker-cli docker-cli-compose bash
+# tzdata: senza, TZ=Europe/Rome nell'immagine alpine non ha effetto e tutti i
+#          nomi/timestamp finiscono in UTC.
+RUN apk add --no-cache docker-cli docker-cli-compose bash tzdata
 
 # Il downscaler deve poter scrivere i log nella directory bind-mountata dal
 # compose (./logs sull'host, un file per giorno): gira come root.

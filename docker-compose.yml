@@ -11,6 +11,9 @@ services:
     # Per farlo lavorare davvero: DRY_RUN: "false" qui, poi docker compose up -d.
     environment:
       DRY_RUN: "true"
+      # Ora locale anche nel container: nomi dei file di log, timestamp degli
+      # incidenti e `--since` di docker sono coerenti con l'orologio dell'host.
+      TZ: "Europe/Rome"
     volumes:
       # rw (non ro): 'docker compose stop/start' (e il ripiego 'up -d') scrivono
       # sul socket, ro non basta.

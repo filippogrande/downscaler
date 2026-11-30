@@ -34,6 +34,7 @@ incidents:
   telegram_report: true         # invia report Telegram alla fine dell'incidente
   pre_incident_min: 10          # minuti PRIMA dell'inizio da catturare
   pre_incident_lines: 10        # se in quella finestra non c'e' nulla: ultime N righe
+  log_max_lines: 2000           # tetto righe per container a ogni giro di cattura
 
 retention:
   enabled: true                 # pulizia automatica
