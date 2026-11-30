@@ -12,11 +12,15 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import requests
 
 from downscaler import config as config_mod
 from downscaler import docker_ops, services, state as state_mod
+
+if TYPE_CHECKING:
+    from downscaler.kuma import KumaWindow
 
 log = config_mod.log
 
@@ -32,6 +36,9 @@ class Actions:
     snapshot: Callable[..., object]
     report: Callable[..., None]
     sample: Callable[..., tuple]
+    # Finestra di manutenzione Uptime Kuma del giro. None = integrazione spenta
+    # (o disattivata in config): il ciclo funziona identico senza.
+    kuma: KumaWindow | None = None
 
 
 def _glances_get(base_url: str, path: str) -> dict | None:
@@ -217,12 +224,14 @@ def handle_recovery(
         )
         return
     if state["stopped_services"]:
-        _restart_next_service(config, services_list, state, actions)
+        _restart_next_service(config, services_list, state, actions, now)
     else:
         _close_incident(config, services_list, state, now, actions)
 
 
-def _restart_next_service(config: dict, services_list: list[dict], state: dict, actions: Actions) -> None:
+def _restart_next_service(
+    config: dict, services_list: list[dict], state: dict, actions: Actions, now: datetime
+) -> None:
     """Riavvia il prossimo servizio fermato, rispettando can_restart."""
     service_name = state["stopped_services"][-1]
     service = next((s for s in services_list if s["name"] == service_name), None)
@@ -241,15 +250,28 @@ def _restart_next_service(config: dict, services_list: list[dict], state: dict, 
     actions.notify(f"INIZIO RECOVERY\n+ {service_name}", config)
     if actions.start(service):
         state["stopped_services"].pop()
+        if actions.kuma is not None:
+            # I monitor restano silenziati ancora resume_delay_sec: il timer sta
+            # nello stato, non in uno sleep (ogni giro e' un processo nuovo).
+            actions.kuma.schedule_resume(service_name, now)
         actions.save(state)
         time.sleep(restart_delay)
         return
     log.error(f"Riavvio {service_name} fallito, riprovo dopo {restart_delay}s")
+    if actions.kuma is not None:
+        # Start fallito: il servizio e' giu' davvero, l'alert deve poter partire
+        # subito, senza aspettare il delay.
+        actions.kuma.release(service_name, "start fallito")
     time.sleep(restart_delay)
 
 
 def _close_incident(config: dict, services_list: list[dict], state: dict, now: datetime, actions: Actions) -> None:
     """Chiude l'incidente: snapshot finale, report e ritorno al monitor."""
+    if actions.kuma is not None:
+        # Prima di tutto: se un servizio e' ancora silenziato e l'incidente
+        # finisce, i suoi monitor devono tornare a notificare. Se Kuma non
+        # risponde la finestra resta tracciata e la riconciliazione riprova.
+        actions.kuma.release_all()
     incident_start = datetime.fromisoformat(state["incident_start"])
     # Al cambio d'ora la differenza tra due orari locali puo' venire negativa o
     # sbagliata di un'ora: una durata negativa nel report non ha senso.
@@ -374,10 +396,20 @@ def _super_stop_count(avg_iowait: float | None, avg_load: float | None, monitor:
 
 
 def _stop_one(config: dict, state: dict, service: dict, now: datetime, actions: Actions) -> bool:
-    """Ferma un servizio. Ritorna True se il down e' andato a buon fine."""
+    """Ferma un servizio. Ritorna True se il down e' andato a buon fine.
+
+    La finestra Kuma si apre PRIMA dello stop: aperta dopo, il monitor puo'
+    accorgersi del down nel mezzo e notificare un guasto che stiamo gestendo di
+    proposito. Se lo stop fallisce si richiude subito, perche' il servizio e'
+    ancora su e deve poter notificare come sempre.
+    """
     log.info(f"Tentativo stop: {service['name']}")
+    if actions.kuma is not None:
+        actions.kuma.open_for_service(service, now)
     if not actions.stop(service):
         log.error(f"Stop {service['name']} fallito, il prossimo giro provaro' il successivo")
+        if actions.kuma is not None:
+            actions.kuma.release(service["name"], "stop fallito")
         state.setdefault("failed_stops", []).append(service["name"])
         state["failed_stops"] = state["failed_stops"][-20:]
         actions.save(state)
