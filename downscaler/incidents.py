@@ -9,21 +9,23 @@ Un incidente produce UNA cartella `incidents/<data_ora>/` (data dell'inizio):
   summary.txt       riepilogo leggibile
 
 La cattura parte dopo il primo stop (`collect_incident_snapshot(..., "pre")`),
-continua a ogni giro del loop (`capture_incident_logs`) e si ferma alla chiusura.
-Fermare PRIMA e catturare DOPO e' voluto: in emergenza il primo stop non deve
-aspettare il dump dei log, e i log restano perche' i servizi si fermano con
-`docker compose stop` (non `down`).
+continua a ogni giro del loop (`capture_incident_logs`) e alla chiusura svuota
+l'arretrato (`_drain`), poi si ferma. Fermare PRIMA e catturare DOPO e' voluto:
+in emergenza il primo stop non deve aspettare il dump dei log, e i log restano
+perche' i servizi si fermano con `docker compose stop` (non `down`).
 
-Il marker e' **per container**: ogni file riparte esattamente dalla riga
-successiva a quella scritta, quindi un giro lento o fallito non fa perdere
-righe. Se un container scrive piu' di `log_max_lines` righe in un giro, si
-tengono le PRIME N (la coda arriva al giro successivo) e il marker si sposta
-sull'ultima riga scritta: niente buchi, al massimo qualche riga ripetuta.
+Il marker e' **per container** ed e' una coppia `(timestamp, quante righe con
+quel timestamp sono gia' state scritte)`: `docker logs --since` e' inclusivo,
+quindi senza il contatore l'ultima riga verrebbe riscritta a ogni giro e - se
+il confine del tetto cade dentro un blocco di righe con lo stesso timestamp -
+la cattura non avanzerebbe piu'. Il contatore fa ripartire esattamente dopo le
+righe scritte, senza duplicati e senza buchi.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -35,8 +37,16 @@ from downscaler.state import send_telegram
 
 log = config_mod.log
 
-DEFAULT_INCIDENTS_DIR = "/app/incidents"
+# Stesso valore dei DEFAULTS di config.py: due default diversi per la stessa
+# cartella significherebbero snapshot in un path effimero, senza alcun errore.
+DEFAULT_INCIDENTS_DIR = "/mnt/applicazioni/yml/docker/emergency-stop/incidents"
 DOCKER_TIMEOUT_SEC = 30
+# Quanti giri di svuotamento alla chiusura (tetto di sicurezza: 20 x
+# log_max_lines righe per container, poi l'eventuale resto resta dichiarato).
+DRAIN_PASSES = 20
+
+# Formato di `docker logs --timestamps`: RFC 3339 in UTC, con offset possibile.
+_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 
 
 def _stamp(when: datetime) -> str:
@@ -55,9 +65,23 @@ def _parse_iso(raw: str | None, fallback: datetime) -> datetime:
         return fallback
 
 
+def _config_incidents(config: dict) -> dict:
+    """Sezione `incidents`, tollerante a `incidents:` vuoto (None)."""
+    return config.get("incidents") or {}
+
+
+def _int_option(incidents_config: dict, key: str, default: int, minimum: int = 1) -> int:
+    """Intero da config, con default e minimo: un `null` o uno 0 non devono rompere."""
+    try:
+        numero = int(incidents_config.get(key))
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, numero)
+
+
 def incident_dir(config: dict, start: datetime) -> Path:
     """Cartella dell'incidente: nome canonico, con la data d'inizio."""
-    root = (config.get("incidents") or {}).get("dir", DEFAULT_INCIDENTS_DIR)
+    root = _config_incidents(config).get("dir") or DEFAULT_INCIDENTS_DIR
     return Path(root) / _stamp(start)
 
 
@@ -89,21 +113,52 @@ def _ensure_dir(directory: Path) -> bool:
     return True
 
 
-def _write(path: Path, text: str) -> None:
-    """Scrive un file dell'incidente; un errore non deve far morire il loop."""
+def _write(path: Path, text: str) -> bool:
+    """Scrive un file dell'incidente. False se non ci riesce (il loop continua)."""
     try:
         path.write_text(text, encoding="utf-8")
     except OSError as e:
         log.error(f"Cattura log: impossibile scrivere {path}: {e}")
+        return False
+    return True
 
 
-def _append(path: Path, text: str) -> None:
-    """Appende al file dell'incidente; un errore non deve far morire il loop."""
+def _ends_with_newline(path: Path) -> bool:
+    """True se il file esiste e termina con un a capo (o e' vuoto)."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, 2)
+            if handle.tell() == 0:
+                return True
+            handle.seek(-1, 2)
+            return handle.read(1) == b"\n"
+    except OSError:
+        return True
+
+
+def _append(path: Path, text: str) -> bool:
+    """Appende al file dell'incidente. False se la scrittura fallisce.
+
+    Il chiamante DEVE usare il valore di ritorno: se non si e' scritto nulla il
+    marker non deve avanzare, altrimenti quel tratto di log e' perso in
+    silenzio (disco pieno, filesystem in sola lettura).
+
+    Una riga senza a capo finale (output bufferizzato) non deve incollarsi alla
+    riga precedente: qui il blocco viene chiuso e, se serve, si apre una riga.
+    """
+    if not text:
+        return True
+    if not text.endswith("\n"):
+        text += "\n"
+    if not _ends_with_newline(path):
+        text = "\n" + text
     try:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(text)
     except OSError as e:
         log.error(f"Cattura log: impossibile appendere a {path}: {e}")
+        return False
+    return True
 
 
 def _docker_logs(
@@ -142,24 +197,62 @@ def _docker_logs(
 
 
 def _line_timestamp(line: str) -> str | None:
-    """Timestamp docker in testa alla riga (`--timestamps`), o None."""
+    """Timestamp docker in testa alla riga (RFC 3339, con o senza offset)."""
     token = line.split(" ", 1)[0]
-    if "T" in token and (token.endswith("Z") or "+" in token):
-        return token
-    return None
+    return token if _TS_RE.match(token) else None
 
 
-def _config_incidents(config: dict) -> dict:
-    """Sezione `incidents`, tollerante a `incidents:` vuoto (None)."""
-    return config.get("incidents") or {}
+def _ts_key(timestamp: str | None) -> datetime | None:
+    """Timestamp confrontabile, o None se illeggibile (per non far regredire il marker)."""
+    if not timestamp:
+        return None
+    try:
+        return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _marker(state: dict, container: str, since: str) -> tuple[str, int]:
+    """Marker del container: `(timestamp, righe con quel timestamp gia' scritte)`.
+
+    Accetta anche il vecchio formato (una stringa), cosi' uno `state.json`
+    scritto da una versione precedente non fa saltare la cattura.
+    """
+    raw = (state.get("log_capture") or {}).get(container)
+    if isinstance(raw, dict):
+        return raw.get("ts") or since, int(raw.get("skip") or 0)
+    if isinstance(raw, str) and raw:
+        return raw, 0
+    return since, 0
+
+
+def _drop_written(righe: list[str], since: str, skip: int) -> list[str]:
+    """Toglie le righe gia' scritte: `--since` e' inclusivo e le ripeterebbe."""
+    if skip <= 0:
+        return righe
+    viste = 0
+    for indice, riga in enumerate(righe):
+        if _line_timestamp(riga) != since:
+            continue
+        viste += 1
+        if viste == skip:
+            return righe[indice + 1 :]
+    return []
+
+
+def _count_ts(righe: list[str], timestamp: str | None) -> int:
+    """Quante righe scritte hanno il timestamp del marker (da saltare al giro dopo)."""
+    if timestamp is None:
+        return 0
+    return sum(1 for riga in righe if _line_timestamp(riga) == timestamp)
 
 
 def _capture_initial(config: dict, services: list[dict], directory: Path, now: datetime) -> None:
     """Scrive la finestra pre-incidente: le ULTIME `log_max_lines` righe."""
     incidents_config = _config_incidents(config)
-    minutes = incidents_config.get("pre_incident_min", 10)
-    max_lines = incidents_config.get("log_max_lines", 2000)
-    coda = incidents_config.get("pre_incident_lines", 10)
+    minutes = _int_option(incidents_config, "pre_incident_min", 10, minimum=0)
+    max_lines = _int_option(incidents_config, "log_max_lines", 2000)
+    coda = _int_option(incidents_config, "pre_incident_lines", 10)
     window_start = now - timedelta(minutes=minutes)
     for container in _containers(services):
         text, riuscita = _docker_logs(container, since=window_start.isoformat(), until=now)
@@ -170,6 +263,8 @@ def _capture_initial(config: dict, services: list[dict], directory: Path, now: d
             righe = text.splitlines()
         if not riuscita:
             _write(directory / f"{container}.log", text)
+            continue
+        if not righe:
             continue
         scartate = max(0, len(righe) - max_lines)
         if scartate:
@@ -188,43 +283,87 @@ def _note_failure(state: dict, directory: Path, container: str, text: str) -> No
     _append(directory / f"{container}.log", text)
 
 
+def _target_dir(config: dict, state: dict, now: datetime) -> Path:
+    """Cartella dell'incidente in corso.
+
+    Il fallback usa l'ORARIO D'INIZIO, non `now`: con uno `state.json` di una
+    versione precedente (senza `incident_dir`) la cartella ricostruita da `now`
+    non esisterebbe mai e la cattura salterebbe ogni giro.
+    """
+    salvata = state.get("incident_dir")
+    if salvata:
+        return Path(salvata)
+    return incident_dir(config, _parse_iso(state.get("incident_start"), now))
+
+
 def capture_incident_logs(
     config: dict,
     services: list[dict],
     state: dict,
     now: datetime,
     directory: Path | None = None,
-) -> None:
-    """Appende a ogni container le righe nuove dal suo marker, senza buchi."""
+) -> int:
+    """Appende a ogni container le righe nuove dal suo marker. Ritorna quante righe."""
     incidents_config = _config_incidents(config)
     if not incidents_config.get("enabled", True) or config_mod.DRY_RUN:
-        return
+        return 0
     if not state.get("incident_start"):
-        return
-    target = directory or Path(state.get("incident_dir") or incident_dir(config, now))
+        return 0
+    target = directory or _target_dir(config, state, now)
     if not target.is_dir():
         log.error(f"Cattura log: cartella {target} assente, salto il giro")
-        return
-    max_lines = incidents_config.get("log_max_lines", 2000)
+        return 0
+    max_lines = _int_option(incidents_config, "log_max_lines", 2000)
     markers = state.setdefault("log_capture", {})
+    scritti = 0
     for container in _containers(services):
-        since = markers.get(container) or state["incident_start"]
+        since, skip = _marker(state, container, state["incident_start"])
         text, riuscita = _docker_logs(container, since=since, until=now)
         if not riuscita:
             _note_failure(state, target, container, text)
             continue
-        righe = text.splitlines(keepends=True)
+        righe = _drop_written(text.splitlines(keepends=True), since, skip)
         troncato = len(righe) > max_lines
         if troncato:
             righe = righe[:max_lines]
             log.warning(f"Cattura {container}: {len(righe)} righe in questo giro, il resto al prossimo")
-        ultimo = _line_timestamp(righe[-1]) if righe else None
-        if righe:
-            _append(target / f"{container}.log", "".join(righe))
-        # Marker sull'ultima riga scritta (o su `now` se non c'e' nulla di nuovo):
-        # cosi' il giro successivo riparte esattamente da li'.
-        markers[container] = ultimo or now.isoformat()
+        if not righe:
+            # Niente di nuovo: il marker va a `now`, altrimenti ogni giro
+            # riscansionerebbe lo stesso tratto del file di docker.
+            markers[container] = {"ts": now.isoformat(), "skip": 0}
+            continue
+        ultimo = _line_timestamp(righe[-1])
+        if not _append(target / f"{container}.log", "".join(righe)):
+            continue  # marker invariato: al giro buono quelle righe si rileggono
+        scritti += len(righe)
+        nuovo = ultimo or now.isoformat()
+        precedente = markers.get(container)
+        precedente_ts = precedente.get("ts") if isinstance(precedente, dict) else None
+        # Mai far regredire il marker (orologio che torna indietro): si
+        # rileggerebbe tutto il tratto gia' scritto.
+        vecchio = _ts_key(precedente_ts)
+        if vecchio is not None and (_ts_key(nuovo) or vecchio) < vecchio:
+            continue
+        markers[container] = {"ts": nuovo, "skip": _count_ts(righe, ultimo)}
     state["log_capture"] = markers
+    return scritti
+
+
+def _drain(
+    config: dict, services: list[dict], state: dict, now: datetime, directory: Path
+) -> None:
+    """Svuota l'arretrato alla chiusura: il "prossimo giro" qui non esiste.
+
+    Senza questo, un container che scrive piu' di `log_max_lines` righe a giro
+    lascerebbe fuori proprio la coda (gli ultimi minuti, la parte che serve).
+    """
+    for _ in range(DRAIN_PASSES):
+        if capture_incident_logs(config, services, state, now, directory) == 0:
+            return
+    log.warning(
+        f"Cattura: arretrato oltre {DRAIN_PASSES} giri di svuotamento, "
+        "il resto resta non catturato (dichiarato qui)"
+    )
 
 
 def _write_summary(
@@ -299,17 +438,22 @@ def collect_incident_snapshot(
         log.info("[dry-run] snapshot incidente non scritto")
         return None
     start = _parse_iso(state.get("incident_start"), now)
-    directory = Path(state.get("incident_dir") or incident_dir(config, start))
+    directory = _target_dir(config, state, now)
     if phase == "start":
         directory = _ensure_unique(directory)
-        state["incident_dir"] = str(directory)
+        # `incident_dir` si salva SOLO se la cartella esiste: altrimenti la
+        # cattura di ogni giro cercherebbe un path che non c'e'.
+        if _ensure_dir(directory):
+            state["incident_dir"] = str(directory)
+        else:
+            return None
     if not _ensure_dir(directory):
         return None
     if phase == "pre":
         _capture_initial(config, services, directory, now)
         return directory
     if phase == "end":
-        capture_incident_logs(config, services, state, now, directory)
+        _drain(config, services, state, now, directory)
     read_metrics = metrics_fn or get_glances_metrics
     _write_metrics(directory, read_metrics(config), state, now, phase)
     _write_summary(directory, state, services, start, now, phase)
@@ -333,7 +477,7 @@ def send_incident_report(
     )
     fermati = sorted(set(state.get("incident_services", [])))
     message = (
-        f"✅ Incidente risolto - {duration_min:.0f} minuti\n"
+        f"\u2705 Incidente risolto - {duration_min:.0f} minuti\n"
         f"Servizi fermati: {len(fermati)} ({', '.join(fermati)})\n"
         f"Log: {snapshot_dir}"
     )
