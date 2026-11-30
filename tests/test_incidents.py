@@ -1,4 +1,4 @@
-"""Test della cattura d'incidente: finestra iniziale, append, summary, report."""
+"""Test della cattura d'incidente: finestra iniziale, append, marker, summary, report."""
 
 import json
 from datetime import datetime, timezone
@@ -18,7 +18,12 @@ def _services():
 
 
 def _config(tmp_path, **incidents):
-    base = {"dir": str(tmp_path / "incidents"), "pre_incident_min": 10, "pre_incident_lines": 10}
+    base = {
+        "dir": str(tmp_path / "incidents"),
+        "pre_incident_min": 10,
+        "pre_incident_lines": 10,
+        "log_max_lines": 2000,
+    }
     base.update(incidents)
     return {"incidents": base, "glances": {"url": "http://x"}}
 
@@ -31,8 +36,21 @@ def _fake_run(comandi, stdout="riga di log\n"):
     return fake
 
 
-def test_collect_incident_snapshot_start_cattura_la_finestra(module, monkeypatch, tmp_path):
-    """La fase start crea la cartella e scrive la finestra pre-incidente dei log."""
+def _righe(numero, inizio=0):
+    """Righe di log con timestamp docker, come `docker logs -t`."""
+    return "".join(
+        f"2026-10-17T22:30:{indice % 60:02d}.000000001Z riga {indice}\n"
+        for indice in range(inizio, inizio + numero)
+    )
+
+
+def test_collect_incident_snapshot_start_crea_cartella_ma_non_cattura_log(module, monkeypatch, tmp_path):
+    """La fase start apre l'incidente (cartella, metriche, summary) SENZA dump dei log.
+
+    Il dump dei log e' la parte lenta: se precedesse il primo stop, in emergenza
+    il rimedio aspetterebbe la diagnosi. La finestra la cattura la fase 'pre',
+    subito dopo il primo tentativo di stop.
+    """
     comandi = []
     monkeypatch.setattr(module.subprocess, "run", _fake_run(comandi))
     monkeypatch.setattr(module, "get_glances_metrics", lambda config: (5.0, 430.0))
@@ -42,53 +60,159 @@ def test_collect_incident_snapshot_start_cattura_la_finestra(module, monkeypatch
 
     directory = tmp_path / "incidents" / DIRECTORY
     assert result == directory
-    assert (directory / "radarr-radarr-1.log").read_text() == "riga di log\n"
-    assert (directory / "sonarr.log").exists()
+    assert comandi == []  # nessuna chiamata docker: niente cattura in fase start
     assert json.loads((directory / "metrics.json").read_text())[0]["phase"] == "start"
     assert "Incidente start" in (directory / "summary.txt").read_text()
-    # il marker di cattura parte da questo istante
-    assert state["log_capture_since"] == NOW.isoformat()
-    # una chiamata per container, con la finestra di pre_incident_min minuti
+    assert state["incident_dir"] == str(directory)
+
+
+def test_collect_incident_snapshot_pre_cattura_la_finestra(module, monkeypatch, tmp_path):
+    """La fase 'pre' scrive la finestra precedente per ogni container."""
+    comandi = []
+    monkeypatch.setattr(module.subprocess, "run", _fake_run(comandi))
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(tmp_path / "incidents" / DIRECTORY)}
+
+    result = module.collect_incident_snapshot(_config(tmp_path), _services(), state, NOW, "pre")
+
+    directory = tmp_path / "incidents" / DIRECTORY
+    assert result == directory
+    assert (directory / "radarr-radarr-1.log").read_text() == "riga di log\n"
+    assert (directory / "sonarr.log").exists()
+    # una chiamata per container, con finestra e senza --tail (che taglierebbe
+    # le righe piu' vecchie della finestra)
     assert len(comandi) == 2
     assert "--timestamps" in comandi[0]
-    assert "--since" in comandi[0]
+    assert "--since" in comandi[0] and "--until" in comandi[0]
+    assert "--tail" not in comandi[0]
 
 
-def test_collect_incident_snapshot_start_usa_la_coda_se_la_finestra_e_vuota(module, monkeypatch, tmp_path):
+def test_capture_pre_usa_la_coda_se_la_finestra_e_vuota(module, monkeypatch, tmp_path):
     """Container silenzioso nella finestra: si salva la coda delle ultime righe."""
     comandi = []
     monkeypatch.setattr(module.subprocess, "run", _fake_run(comandi, stdout=""))
-    monkeypatch.setattr(module, "get_glances_metrics", lambda config: (1.0, 1.0))
-    state = {"incident_start": NOW.isoformat()}
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(tmp_path / "incidents" / DIRECTORY)}
 
-    module.collect_incident_snapshot(_config(tmp_path), _services()[:1], state, NOW, "start")
+    module.collect_incident_snapshot(_config(tmp_path), _services()[:1], state, NOW, "pre")
 
     assert "--since" in comandi[0]
     assert "--tail" in comandi[1]
     assert comandi[1][-1] == "radarr-radarr-1"
 
 
-def test_capture_incident_logs_appende_solo_le_righe_nuove(module, monkeypatch, tmp_path):
-    """Durante l'incidente si appende il delta, non si riscrive il file."""
+def test_capture_pre_tronca_tenendo_la_coda(module, monkeypatch, tmp_path):
+    """Oltre il tetto la finestra iniziale tiene le righe PIU' RECENTI (e lo dice)."""
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=_righe(30)))
+    config = _config(tmp_path, log_max_lines=5)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(tmp_path / "incidents" / DIRECTORY)}
+
+    module.collect_incident_snapshot(config, _services()[:1], state, NOW, "pre")
+
+    righe = (tmp_path / "incidents" / DIRECTORY / "radarr-radarr-1.log").read_text().splitlines()
+    assert "25 righe precedenti non salvate" in righe[0]
+    assert len(righe) == 6
+    assert righe[-1].endswith("riga 29")
+
+
+def test_capture_appende_il_delta_e_usa_il_marker_per_container(module, monkeypatch, tmp_path):
+    """Durante l'incidente si appende il delta dal marker del singolo container."""
     comandi = []
-    monkeypatch.setattr(module.subprocess, "run", _fake_run(comandi, stdout="nuova riga\n"))
+    monkeypatch.setattr(module.subprocess, "run", _fake_run(comandi, stdout=_righe(2)))
     directory = tmp_path / "incidents" / DIRECTORY
     directory.mkdir(parents=True)
     (directory / "radarr-radarr-1.log").write_text("vecchia riga\n")
-    state = {"incident_start": NOW.isoformat(), "log_capture_since": NOW.isoformat()}
+    state = {
+        "incident_start": NOW.isoformat(),
+        "incident_dir": str(directory),
+        "log_capture": {"radarr-radarr-1": NOW.isoformat()},
+    }
     later = NOW.replace(minute=31)
 
     module.capture_incident_logs(_config(tmp_path), _services()[:1], state, later)
 
-    assert (directory / "radarr-radarr-1.log").read_text() == "vecchia riga\nnuova riga\n"
-    assert state["log_capture_since"] == later.isoformat()
-    # docker logs -t --since <marker> --until <now> --tail <max>
-    assert comandi[0][1:3] == ["logs", "--timestamps"]
+    testo = (directory / "radarr-radarr-1.log").read_text()
+    assert testo.startswith("vecchia riga\n2026-10-17T22:30:00")
+    assert testo.count("riga 0") + testo.count("riga 1") == 2
+    # `--since` viene dal marker del container, non dallo stato globale
     assert comandi[0][3:5] == ["--since", NOW.isoformat()]
-    assert "--tail" in comandi[0]
+    assert "--tail" not in comandi[0]
+    # il marker avanza all'ultima riga SCRITTA, cosi' il giro dopo riparte da li'
+    assert state["log_capture"]["radarr-radarr-1"].startswith("2026-10-17T22:30:01")
 
 
-def test_capture_incident_logs_fuori_incidente_non_fa_nulla(module, monkeypatch, tmp_path):
+def test_capture_troncata_tiene_la_testa_e_avanza_il_marker(module, monkeypatch, tmp_path):
+    """Tetto di righe superato: si tengono le PRIME N e il marker va sull'ultima scritta.
+
+    Tenere le prime e far avanzare il marker all'ultima riga scritta e' quello
+    che evita il buco: le righe in eccesso arrivano al giro successivo.
+    """
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=_righe(5, inizio=100)))
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory)}
+    config = _config(tmp_path, log_max_lines=3)
+
+    module.capture_incident_logs(config, _services()[:1], state, NOW)
+
+    righe = (directory / "radarr-radarr-1.log").read_text().splitlines()
+    assert len(righe) == 3
+    assert righe[0].endswith("riga 100") and righe[-1].endswith("riga 102")
+    assert state["log_capture"]["radarr-radarr-1"] == righe[-1].split(" ", 1)[0]
+
+
+def test_capture_senza_righe_nuove_avanza_il_marker_a_now(module, monkeypatch, tmp_path):
+    """Container muto: il marker va a `now`, altrimenti ogni giro riscansiona tutto."""
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=""))
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory)}
+
+    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW)
+
+    assert state["log_capture"]["radarr-radarr-1"] == NOW.isoformat()
+    assert not (directory / "radarr-radarr-1.log").exists()
+
+
+def test_cattura_fallita_si_segnala_una_volta_sola(module, monkeypatch, tmp_path):
+    """Un container che non risponde non riempie il file di una riga a ogni giro."""
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="daemon offline"),
+    )
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory), "log_capture": {}}
+
+    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW)
+    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW.replace(minute=32))
+
+    testo = (directory / "radarr-radarr-1.log").read_text()
+    assert testo.count("cattura fallita") == 1
+    assert "daemon offline" in testo
+    # il marker non avanza: quando il daemon torna, il buco viene riletto
+    assert state["log_capture"] == {}
+
+
+def test_cattura_fallita_non_blocca_gli_altri_container(module, monkeypatch, tmp_path):
+    """Un container in errore non impedisce la cattura degli altri."""
+    def fake(*args, **kwargs):
+        if args[0][-1] == "sonarr":
+            return SimpleNamespace(returncode=1, stdout="", stderr="boom")
+        return SimpleNamespace(returncode=0, stdout=_righe(1), stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake)
+    directory = tmp_path / "incidents" / DIRECTORY
+    directory.mkdir(parents=True)
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory)}
+
+    module.capture_incident_logs(_config(tmp_path), _services(), state, NOW)
+
+    assert "radarr-radarr-1" in state["log_capture"]
+    assert "sonarr" not in state["log_capture"]
+    assert state["log_capture_failed"] == ["sonarr"]
+
+
+def test_capture_fuori_incidente_non_fa_nulla(module, monkeypatch, tmp_path):
     comandi = []
     monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: comandi.append(args[0]))
 
@@ -97,8 +221,8 @@ def test_capture_incident_logs_fuori_incidente_non_fa_nulla(module, monkeypatch,
     assert comandi == []
 
 
-def test_capture_incident_logs_in_dry_run_non_fa_nulla(module, monkeypatch, tmp_path):
-    monkeypatch.setattr(module, "DRY_RUN", True)
+def test_capture_in_dry_run_non_fa_nulla(module, monkeypatch, tmp_path):
+    monkeypatch.setattr("downscaler.config.DRY_RUN", True)
     comandi = []
     monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: comandi.append(args[0]))
 
@@ -114,13 +238,34 @@ def test_collect_incident_snapshot_end_usa_la_cartella_dell_inizio(module, monke
     start = datetime(2026, 10, 17, 22, 0, 0, tzinfo=timezone.utc)
     directory = tmp_path / "incidents" / "2026-10-17_22-00-00"
     directory.mkdir(parents=True)
-    state = {"incident_start": start.isoformat(), "log_capture_since": start.isoformat(), "incident_services": ["radarr"]}
+    state = {
+        "incident_start": start.isoformat(),
+        "incident_dir": str(directory),
+        "incident_services": ["radarr"],
+        "log_capture": {"radarr-radarr-1": start.isoformat()},
+    }
 
     result = module.collect_incident_snapshot(_config(tmp_path), _services()[:1], state, NOW, "end")
 
     assert result == directory
     assert "Incidente end" in (directory / "summary.txt").read_text()
     assert json.loads((directory / "metrics.json").read_text())[-1]["phase"] == "end"
+
+
+def test_collect_incident_snapshot_start_in_collisione_prende_un_suffisso(module, monkeypatch, tmp_path):
+    """Due incidenti con lo stesso stamp (ora solare): il secondo non sovrascrive il primo."""
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=""))
+    monkeypatch.setattr(module, "get_glances_metrics", lambda config: (1.0, 1.0))
+    primo = tmp_path / "incidents" / DIRECTORY
+    primo.mkdir(parents=True)
+    (primo / "vecchio.log").write_text("log del primo incidente\n")
+    state = {"incident_start": NOW.isoformat()}
+
+    result = module.collect_incident_snapshot(_config(tmp_path), _services()[:1], state, NOW, "start")
+
+    assert result == primo.with_name(f"{DIRECTORY}_2")
+    assert (primo / "vecchio.log").read_text() == "log del primo incidente\n"
+    assert state["incident_dir"] == str(result)
 
 
 def test_collect_incident_snapshot_disabilitato_non_fa_nulla(module, tmp_path):
@@ -131,6 +276,18 @@ def test_collect_incident_snapshot_disabilitato_non_fa_nulla(module, tmp_path):
 
     assert result is None
     assert not (tmp_path / DIRECTORY).exists()
+
+
+def test_collect_incident_snapshot_con_incidents_null_non_crasha(module, monkeypatch, tmp_path):
+    """`incidents:` vuoto nel config diventa None: non deve esplodere."""
+    monkeypatch.setattr("downscaler.incidents.DEFAULT_INCIDENTS_DIR", str(tmp_path / "incidents"))
+    monkeypatch.setattr(module.subprocess, "run", _fake_run([], stdout=""))
+    monkeypatch.setattr(module, "get_glances_metrics", lambda config: (1.0, 1.0))
+
+    result = module.collect_incident_snapshot({"incidents": None}, [], {}, NOW, "start")
+
+    assert result is not None  # usa i default, non solleva AttributeError
+    assert (result / "metrics.json").exists()
 
 
 def test_collect_incident_snapshot_cartella_non_scrivibile_non_crasha(module, tmp_path):
@@ -157,8 +314,7 @@ def test_send_incident_report_manda_telegram(module, tmp_path, monkeypatch):
 
     assert len(calls) == 1
     assert "Incidente risolto" in calls[0]
-    assert "radarr" in calls[0]
-    assert "sonarr" in calls[0]
+    assert "radarr" in calls[0] and "sonarr" in calls[0]
     assert str(snapshot_dir) in calls[0]
 
 
@@ -235,7 +391,7 @@ def test_capture_salta_i_servizi_one_shot(module, monkeypatch, tmp_path):
     monkeypatch.setattr(module.subprocess, "run", _fake_run(comandi))
     directory = tmp_path / "incidents" / DIRECTORY
     directory.mkdir(parents=True)
-    state = {"incident_start": NOW.isoformat(), "log_capture_since": NOW.isoformat()}
+    state = {"incident_start": NOW.isoformat(), "incident_dir": str(directory)}
     services = [
         {"name": "backup", "one_shot": True, "service_names": ["backup-batch"]},
         {"name": "radarr", "service_names": ["radarr-radarr-1"]},
@@ -249,29 +405,11 @@ def test_capture_salta_i_servizi_one_shot(module, monkeypatch, tmp_path):
 def test_capture_disabilitata_non_chiama_docker(module, monkeypatch, tmp_path):
     comandi = []
     monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: comandi.append(args[0]))
-    state = {"incident_start": NOW.isoformat(), "log_capture_since": NOW.isoformat()}
+    state = {"incident_start": NOW.isoformat()}
 
     module.capture_incident_logs(_config(tmp_path, enabled=False), _services(), state, NOW)
 
     assert comandi == []
-
-
-def test_capture_fallita_lascia_il_segno_nel_file(module, monkeypatch, tmp_path):
-    """Se `docker logs` fallisce, il .log lo dichiara invece di restare muto."""
-    monkeypatch.setattr(
-        module.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="daemon offline"),
-    )
-    directory = tmp_path / "incidents" / DIRECTORY
-    directory.mkdir(parents=True)
-    state = {"incident_start": NOW.isoformat(), "log_capture_since": NOW.isoformat()}
-
-    module.capture_incident_logs(_config(tmp_path), _services()[:1], state, NOW)
-
-    testo = (directory / "radarr-radarr-1.log").read_text()
-    assert "cattura fallita" in testo
-    assert "daemon offline" in testo
 
 
 def test_metrics_conserva_anche_il_campione_di_inizio(module, monkeypatch, tmp_path):
@@ -281,7 +419,7 @@ def test_metrics_conserva_anche_il_campione_di_inizio(module, monkeypatch, tmp_p
     monkeypatch.setattr(module, "get_glances_metrics", lambda config: next(valori))
     start = datetime(2026, 10, 17, 22, 0, 0, tzinfo=timezone.utc)
     directory = tmp_path / "incidents" / "2026-10-17_22-00-00"
-    state = {"incident_start": start.isoformat(), "log_capture_since": start.isoformat()}
+    state = {"incident_start": start.isoformat(), "incident_dir": str(directory)}
 
     module.collect_incident_snapshot(_config(tmp_path), _services()[:1], state, start, "start")
     module.collect_incident_snapshot(_config(tmp_path), _services()[:1], state, NOW, "end")
