@@ -23,7 +23,7 @@ if [ ! -x "${VENV}/bin/python" ]; then
     python3 -m venv "${VENV}"
 fi
 "${VENV}/bin/pip" install --quiet --upgrade pip
-"${VENV}/bin/pip" install --quiet pyyaml requests
+"${VENV}/bin/pip" install --quiet -r "${REPO_DIR}/requirements.txt"
 
 echo "=== 2/4 dipendenze di sistema ==="
 for bin in docker; do
