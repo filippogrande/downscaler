@@ -23,8 +23,9 @@ cp -r /mnt/applicazioni/emergency-stop-repo/examples/services/* services/
 | File | Contenuto |
 |---|---|
 | `docker-compose.yml` | valori letterali, niente `${}`, nessun `build:` |
-| `config.yaml` | soglie, Glances, Telegram |
+| `config.yaml` | soglie, Glances, Telegram, incidenti, retention |
 | `services/<nome>.yaml` | un file per servizio |
+| `logs/` | un file di log per giorno (`emergency-stop-YYYY-MM-DD.log`) |
 
 ## Primo avvio
 
@@ -66,6 +67,21 @@ quello e' un passo separato, dopo aver visto un `--dry-run` pulito.
 |---|---|
 | Compose (host) | `/mnt/applicazioni/yml/docker/emergency-stop/docker-compose.yml` |
 | Servizi (host) | `/mnt/applicazioni/yml/docker/emergency-stop/services/*.yaml` |
-| Log (host) | `/var/log/emergency-stop.log` |
+| Log (host) | `/mnt/applicazioni/yml/docker/emergency-stop/logs/emergency-stop-YYYY-MM-DD.log` |
 | Incidenti (host) | `/mnt/applicazioni/yml/docker/emergency-stop/incidents/<timestamp>/` |
 | Stato (container) | `/app/state/state.json` |
+
+### Passaggio dal vecchio log singolo
+
+Prima il compose montava il FILE `/var/log/emergency-stop.log`. Ora monta la
+directory `./logs` (necessario: un file bind-montato non si puo' ruotare).
+
+```bash
+cd /mnt/applicazioni/yml/docker/emergency-stop
+mkdir -p logs
+sudo mv /var/log/emergency-stop.log logs/emergency-stop-legacy.log
+```
+
+Il vecchio file non viene piu' scritto. Il nome `emergency-stop-legacy.log`
+non contiene una data, quindi la retention **non** lo tocca: e' un archivio
+manuale, cancellalo tu quando non serve piu'.

@@ -50,11 +50,24 @@ non e' la configurazione reale del server.
 
 | Chiave | Significato | Default |
 |---|---|---|
-| `enabled` | raccogli log e metriche | `true` |
+| `enabled` | cattura log e metriche dell'incidente | `true` |
 | `dir` | cartella degli snapshot | `/mnt/applicazioni/yml/docker/emergency-stop/incidents` |
 | `telegram_report` | report finale via Telegram | `true` |
-| `log_tail` | max righe di log per container | `20000` |
-| `log_window_min` | finestra log prima/dopo | `15` |
+| `pre_incident_min` | minuti PRIMA dell'inizio da catturare | `10` |
+| `pre_incident_lines` | se in quella finestra non c'e' nulla: ultime N righe | `10` |
+
+### `retention`
+
+| Chiave | Significato | Default |
+|---|---|---|
+| `enabled` | pulizia automatica dei log | `true` |
+| `log_days` | `emergency-stop-YYYY-MM-DD.log` piu' vecchi di N giorni | `30` |
+| `incident_days` | cartelle `incidents/<timestamp>` piu' vecchie di N giorni | `30` |
+| `max_total_mb` | tetto complessivo in MB; oltre, spariscono prima i piu' vecchi (`0` = nessun tetto) | `2048` |
+
+La retention gira a ogni giro del loop (60s) e si basa sulla **data nel nome**
+dei file e delle cartelle, non sul mtime. In `DRY_RUN` non cancella: elenca
+solo cosa toglierebbe.
 
 Le chiavi assenti in un config vecchio prendono i `DEFAULTS` di
 `downscaler/config.py`: un config scritto da una versione precedente non fa
