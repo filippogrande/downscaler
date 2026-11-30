@@ -124,3 +124,40 @@ def test_nessun_compose_con_placeholder_nella_struttura():
             f"{name}: valori letterali, niente interpolazione"
         )
         assert "build" not in service, f"{name}: deve solo pullare"
+
+
+def test_kuma_monitors_negli_esempi_e_una_lista_di_nomi():
+    """Il campo degli esempi deve essere leggibile come lista di nomi di monitor."""
+    for path in sorted((REPO / "examples" / "services").glob("*.yaml")):
+        data = yaml.safe_load(path.read_text())
+        monitor = data.get("kuma_monitors")
+        if monitor is None:
+            continue
+        assert isinstance(monitor, list) and monitor, f"{path.name}: kuma_monitors deve essere una lista non vuota"
+        assert all(isinstance(nome, str) and nome.strip() for nome in monitor), (
+            f"{path.name}: kuma_monitors contiene un valore che non e' un nome"
+        )
+
+
+def test_un_servizio_che_non_si_ferma_non_dichiara_monitor():
+    """`can_stop: false` = resta fuori dal downscale: niente monitor da silenziare."""
+    for path in sorted((REPO / "examples" / "services").glob("*.yaml")):
+        data = yaml.safe_load(path.read_text())
+        if data.get("can_stop") is not False:
+            continue
+        assert not data.get("kuma_monitors"), f"{path.name}: can_stop=false ma dichiara kuma_monitors"
+
+
+def test_config_del_repo_non_contiene_la_password_di_kuma():
+    """Il config committato e' un template: la password vive nell'env del server."""
+    data = yaml.safe_load((REPO / "config.yaml").read_text())
+
+    assert data["kuma"]["password"] == "", "la password di Kuma non va committata"
+    assert data["kuma"]["resume_delay_sec"] > 0
+
+
+def test_la_libreria_kuma_e_pinnata():
+    """La 1.x si ferma a Kuma 1.23.2 e la 2.x parla con Kuma 2: niente range aperti."""
+    requirements = (REPO / "requirements.txt").read_text()
+
+    assert "uptime-kuma-api2==" in requirements
