@@ -17,7 +17,7 @@ from pathlib import Path
 import requests
 import yaml
 
-# ─── Path ──────────────────────────────────────────────────────────────
+# ─── Path ────────────────────────────────────────────────
 #
 # I path si leggono da env perche' _setup_logging() gira a import: i test
 # impostano EMERGENCY_STOP_LOG_DIR prima di caricare questo modulo.
@@ -41,7 +41,7 @@ def daily_log_path(day: date | None = None) -> Path:
     """Path del log del giorno: `emergency-stop-YYYY-MM-DD.log`."""
     return LOG_DIR / f"{LOG_PREFIX}-{(day or date.today()).isoformat()}.log"
 
-# ─── Default di configurazione ─────────────────────────────────────────
+# ─── Default di configurazione ─────────────────────────────
 #
 # Un config vecchio (manca una chiave aggiunta dopo) non deve far crashare
 # il container: le chiavi assenti prendono questi valori.
@@ -108,10 +108,18 @@ STATE_DEFAULTS = {
     "failed_stops": [],
     "metric_window": [],
     "metric_window_load": [],
-    # Ultimo istante catturato per l'incidente in corso: la cattura appende
-    # solo le righe successive, quindi il marker deve sopravvivere al processo
-    # (il loop di entrypoint.sh lancia un python nuovo a ogni giro).
-    "log_capture_since": None,
+    # Marker di cattura PER CONTAINER dell'incidente in corso: la cattura
+    # appende solo le righe successive, quindi i marker devono sopravvivere al
+    # processo (il loop di entrypoint.sh lancia un python nuovo a ogni giro).
+    "log_capture": {},
+    # Container per cui la cattura e' gia' stata segnalata come fallita (una
+    # riga per incidente, non una a ogni giro).
+    "log_capture_failed": [],
+    # Cartella dell'incidente scelta all'apertura: al ritorno all'ora solare due
+    # incidenti hanno lo stesso stamp e la seconda prende un suffisso.
+    "incident_dir": None,
+    # La finestra pre-incidente si cattura una volta sola, dopo il primo stop.
+    "pre_captured": False,
 }
 
 # Eccezioni del parsing YAML: safe_load alza queste (o una sottoclasse).
@@ -161,7 +169,7 @@ def _normalize_state(state: dict) -> dict:
     return normalized
 
 
-# ─── Logging ──────────────────────────────────────────────────────────
+# ─── Logging ──────────────────────────────────────────────
 
 def _setup_logging() -> None:
     """Configura il logging su file del giorno e su stdout.
