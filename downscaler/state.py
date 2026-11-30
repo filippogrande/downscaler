@@ -64,9 +64,14 @@ def save_state(state: dict, path: Path | None = None) -> bool:
         log.info("[dry-run] stato NON scritto")
         return True
     state_path = path or config_mod.STATE_PATH
-    state_path.parent.mkdir(parents=True, exist_ok=True)
     temporaneo = state_path.with_name(f"{state_path.name}.tmp")
     try:
+        # Il `mkdir` sta DENTRO il try: se il volume e' montato in sola lettura
+        # o `/app/state` e' un file, prima sollevava FileExistsError/EROFS e il
+        # contratto "False se non ha scritto" saltava: _stop_one non annullava
+        # lo stop e la finestra restava orfana in Kuma (successo davvero il
+        # 23-24/10/26 con /mnt/applicazioni in `:ro`).
+        state_path.parent.mkdir(parents=True, exist_ok=True)
         with temporaneo.open("w", encoding="utf-8") as handle:
             json.dump(state, handle, indent=2)
             handle.flush()
