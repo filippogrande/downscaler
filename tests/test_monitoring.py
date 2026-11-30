@@ -123,3 +123,25 @@ def test_health_check_non_riavvia_servizi_gia_attivi(module, monkeypatch):
     module.health_check(servizi, {"stopped_services": []})
 
     assert chiamate == []
+
+
+def test_finestra_pre_incidente_si_cattura_una_volta_sola(module):
+    """La finestra pre-incidente si cattura dopo il PRIMO stop, non a ogni giro."""
+    snapshot = []
+    actions = module.monitoring.Actions(
+        save=lambda state: None,
+        notify=lambda msg, config: None,
+        stop=lambda service: True,
+        start=lambda service: True,
+        snapshot=lambda config, services, state, now, phase: snapshot.append(phase),
+        report=lambda *a, **k: None,
+        sample=lambda *a, **k: (1.0, 1.0),
+    )
+    state = {"incident_start": "2026-11-30T22:00:00", "pre_captured": False}
+    now = module.datetime(2026, 11, 30, 22, 5, 0)
+
+    module.monitoring._capture_pre_incident({}, [], state, now, actions)
+    module.monitoring._capture_pre_incident({}, [], state, now, actions)
+
+    assert snapshot == ["pre"]
+    assert state["pre_captured"] is True
