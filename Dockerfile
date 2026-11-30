@@ -1,7 +1,8 @@
 FROM python:3.14-alpine
 
 # ── Dipendenze di sistema ───────────────────────────────────────────────
-# Il downscaler chiama il CLI docker (`docker ps`) E `docker compose down/up`.
+# Il downscaler chiama il CLI docker (`docker ps`) E `docker compose stop/start`
+# (`up -d` solo come ripiego quando `start` fallisce).
 #
 # Trappola 1: senza docker-cli le chiamate muoiono con FileNotFoundError
 #          'docker' e il container parte in restart loop (17/10/26).
@@ -12,8 +13,8 @@ FROM python:3.14-alpine
 # bash: comodo per i test manuali (`docker compose run --rm ... sh`).
 RUN apk add --no-cache docker-cli docker-cli-compose bash
 
-# Il downscaler deve poter scrivere il log nella directory bind-mountata
-# dal compose (/var/log/emergency-stop.log sull'host): gira come root.
+# Il downscaler deve poter scrivere i log nella directory bind-mountata dal
+# compose (./logs sull'host, un file per giorno): gira come root.
 # Nota: il socket Docker e' montato rw dal compose, quindi il processo ha
 # gia' un accesso equivalente a root al daemon. Non si aggiunge superficie.
 WORKDIR /app

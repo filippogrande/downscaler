@@ -12,7 +12,8 @@ services:
     environment:
       DRY_RUN: "true"
     volumes:
-      # rw (non ro): 'docker compose down' scrive sul socket, ro non basta.
+      # rw (non ro): 'docker compose stop/start' (e il ripiego 'up -d') scrivono
+      # sul socket, ro non basta.
       # E' un accesso equivalente a root al daemon: voluto e documentato.
       - /var/run/docker.sock:/var/run/docker.sock:rw
       - ./config.yaml:/app/config.yaml:ro
@@ -27,9 +28,12 @@ services:
       # (24/10/26). Il mount generico resta rw apposta.
       - /mnt/applicazioni:/mnt/applicazioni:rw
       - state:/app/state
-      # Nomi host e container DIVERSI: un bind di un file che non esiste sull'host
-      # crea una DIRECTORY dentro il container, e il log handler non la apre.
-      - /var/log/emergency-stop.log:/app/logs/emergency-stop.log
+      # Log: si monta la DIRECTORY, non il singolo file. Il downscaler scrive
+      # un file per giorno (emergency-stop-YYYY-MM-DD.log) e la retention li
+      # cancella per eta': con il bind su un FILE, ruotare vorrebbe dire
+      # rinominare il file montato (resta sull'inode vecchio) e le scritture
+      # successive finirebbero dentro il container, invisibili sull'host.
+      - ./logs:/app/logs
     logging:
       driver: json-file
       options:
