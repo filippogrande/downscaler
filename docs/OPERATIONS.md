@@ -77,20 +77,23 @@ Serve un utente di Kuma (non la API key: quella vale solo per `/metrics`) e
 Kuma 2 **senza 2FA** — con il 2FA il login scriptato chiederebbe il TOTP a ogni
 connessione.
 
-1. Nel `config.yaml` del deploy:
+1. Nel `config.yaml` del deploy metti solo i parametri non segreti:
 
    ```yaml
    kuma:
      enabled: true
      url: "http://10.0.0.5:3001"
-     username: "admin"
+     username: ""          # vuoto: si legge da KUMA_USERNAME
      password: ""          # vuota: si legge da KUMA_PASSWORD
      resume_delay_sec: 60
    ```
 
-2. Metti la password nell'ambiente del container, non nel file:
-   `KUMA_PASSWORD` nel compose del deploy (`environment:`), oppure nel `.env`
-   che usi per avviarlo. Il `config.yaml` del repo resta senza segreti.
+2. Metti **utente e password** solo nell'ambiente del container:
+   `KUMA_USERNAME` e `KUMA_PASSWORD`. Dove, dipende da come e' deployato: il
+   compose del repo usa valori letterali (niente `env_file`, niente
+   interpolazione `${...}`, regola verificata dai test), quindi sul server si
+   mettono nell'`environment:` del compose **reale** — che non sta nel repo —
+   oppure nell'env passato al container. Nessuna credenziale va committata.
 3. Nel file di servizio aggiungi i monitor da silenziare, con il **nome esatto**
    che vedi in Kuma:
 
@@ -104,6 +107,9 @@ connessione.
    guarda il log: al primo stop deve comparire
    `Kuma: finestra di manutenzione #N aperta`, e alla riapertura
    `Kuma: finestra di manutenzione #N chiusa e cancellata`.
+
+Se nel log compare `credenziali mancanti`, `KUMA_USERNAME` o `KUMA_PASSWORD`
+non sono arrivate al container: nessuna connessione viene tentata.
 
 Per provare senza aspettare un incidente vero: `DRY_RUN=true` scrive solo
 `[dry-run] Kuma: aprirei la manutenzione per ...`, mentre
