@@ -31,14 +31,14 @@ def _which(program: str) -> str | None:
     return None
 
 
-def running_containers(service_names: list[str]) -> list[str]:
-    """Container in esecuzione il cui nome e' in `service_names` (confronto esatto).
+def ps_names() -> list[str] | None:
+    """Nomi dei container in esecuzione, o **None** se lo stato e' ignoto.
 
-    Senza CLI docker ritorna [] e lo segnala una volta: non e' un crash,
-    e' l'immagine sbagliata (manca docker-cli).
+    None non e' "nessun container": `docker ps` che non risponde (CLI assente,
+    timeout, exit code) e' un'informazione mancante, e chi decide qualcosa
+    (es. "il servizio e' fermo?") deve trattarla come tale invece di leggere
+    una lista vuota come "tutto fermo".
     """
-    if not service_names:
-        return []
     try:
         ps = subprocess.run(
             ["docker", "ps", "--format", "{{.Names}}"],
@@ -50,14 +50,31 @@ def running_containers(service_names: list[str]) -> list[str]:
         )
     except FileNotFoundError:
         log.error("CLI docker non trovata nel container: serve `apk add docker-cli`")
-        return []
+        return None
     except (subprocess.TimeoutExpired, OSError) as e:
         # `docker ps` che non risponde e' proprio il caso in cui il server e'
         # sotto stress: non deve far morire il giro.
         log.error(f"`docker ps` non ha risposto: {e}")
+        return None
+    if ps.returncode != 0:
+        log.error(f"`docker ps` fallito: {ps.stderr.strip()}")
+        return None
+    return [line.strip() for line in ps.stdout.splitlines() if line.strip()]
+
+
+def running_containers(service_names: list[str]) -> list[str]:
+    """Container in esecuzione il cui nome e' in `service_names` (confronto esatto).
+
+    Stato ignoto -> [] (l'health check non deve tentare restart a caso). Chi
+    deve distinguere "fermo" da "non lo so" usa `ps_names()`, che ritorna None.
+    """
+    if not service_names:
+        return []
+    names = ps_names()
+    if names is None:
         return []
     wanted = set(service_names)
-    return [line.strip() for line in ps.stdout.splitlines() if line.strip() in wanted]
+    return [name for name in names if name in wanted]
 
 
 def is_service_running(service: dict, running_check: Callable[[list[str]], list[str]] | None = None) -> bool:
@@ -98,9 +115,14 @@ def stop_service(service: dict, is_running: Callable[[dict], bool] | None = None
         )
     except subprocess.TimeoutExpired:
         # Il timeout puo' capitare DOPO che il container si e' fermato: lo stato
-        # reale vale piu' dell'exit code.
+        # reale vale piu' dell'exit code. Se pero' nemmeno `docker ps` risponde,
+        # lo stato e' IGNOTO: non e' uno stop riuscito.
         log.warning(f"STOP {service['name']}: docker compose non risponde entro 120s, verifico lo stato")
-        if not check(service):
+        names = ps_names()
+        if names is None:
+            log.error(f"STOP {service['name']}: stato ignoto dopo il timeout, lo considero fallito")
+            return False
+        if not set(service["service_names"]) & set(names):
             log.info(f"OK {service['name']} spento comunque")
             return True
         log.error(f"{service['name']} ancora attivo dopo il timeout")

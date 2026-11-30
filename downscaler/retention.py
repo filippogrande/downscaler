@@ -6,9 +6,11 @@ oggi non deve sembrare nuovo):
 - `emergency-stop-YYYY-MM-DD.log` in `LOG_DIR` — i log del downscaler;
 - `incidents/YYYY-MM-DD_HH-MM-SS/` — le cartelle di un incidente.
 
-`cleanup()` e' idempotente e costa un listdir: si chiama a ogni giro del loop,
-quindi la pulizia del giorno e' gia' fatta al primo controllo dopo mezzanotte.
-In `DRY_RUN` non cancella niente: elenca soltanto cosa toglierebbe.
+`cleanup()` e' idempotente e costa un `stat()` per elemento piu' una scansione
+non ricorsiva delle cartelle d'incidente (i loro file stanno tutti al primo
+livello): si chiama a ogni giro del loop, quindi la pulizia del giorno e' gia'
+fatta al primo controllo dopo mezzanotte. In `DRY_RUN` non cancella niente:
+elenca soltanto cosa toglierebbe.
 """
 
 from __future__ import annotations
@@ -29,7 +31,9 @@ DEFAULT_DAYS = 30
 _MB = 1024 * 1024
 
 LOG_FILE_RE = re.compile(rf"^{re.escape(config_mod.LOG_PREFIX)}-(\d{{4}}-\d{{2}}-\d{{2}})\.log$")
-INCIDENT_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})$")
+# Il suffisso `_2`, `_3`... nasce dalla collisione all'ora solare (due incidenti
+# con lo stesso stamp): resta una cartella d'incidente e va cancellata come le altre.
+INCIDENT_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})(?:_\d+)?$")
 
 
 @dataclass(frozen=True)
@@ -72,10 +76,15 @@ def _incident_when(name: str) -> datetime | None:
 
 
 def _size(path: Path) -> int:
-    """Byte di un file, o somma dei byte dei file contenuti in una directory."""
+    """Byte di un file, o somma dei byte dei file al primo livello di una directory.
+
+    Non ricorsiva di proposito: i file di un incidente stanno tutti nella
+    cartella, e un `rglob` a ogni giro pesa su una macchina gia' in sofferenza
+    I/O.
+    """
     if path.is_file():
         return path.stat().st_size
-    return sum(child.stat().st_size for child in path.rglob("*") if child.is_file())
+    return sum(child.stat().st_size for child in path.iterdir() if child.is_file())
 
 
 def _remove(path: Path) -> bool:
@@ -130,12 +139,18 @@ def _collect(
     return items
 
 
-def _enforce_cap(items: list[_Item], max_total_mb: int, dry_run: bool) -> list[Path]:
-    """Cancella i piu' vecchi finche' il totale rientra nel tetto (0 = nessun tetto)."""
+def _enforce_cap(items: list[_Item], total: int, max_total_mb: int, dry_run: bool) -> list[Path]:
+    """Cancella i piu' vecchi finche' il totale rientra nel tetto (0 = nessun tetto).
+
+    `total` e' lo spazio occupato da TUTTO cio' che resta, compresi i path
+    protetti: altrimenti il tetto dichiarato non sarebbe un tetto. I protetti
+    non si cancellano mai, quindi se da soli sforano lo si dice nel log.
+    """
     if max_total_mb <= 0:
         return []
     limit = max_total_mb * _MB
-    total = sum(item.size for item in items)
+    if total <= limit:
+        return []
     removed = []
     for item in sorted(items, key=lambda entry: entry.when):
         if total <= limit:
@@ -143,6 +158,11 @@ def _enforce_cap(items: list[_Item], max_total_mb: int, dry_run: bool) -> list[P
         if _delete(item.path, f"oltre il tetto di {max_total_mb} MB", dry_run):
             removed.append(item.path)
             total -= item.size
+    if total > limit:
+        log.warning(
+            f"Retention: restano {total / _MB:.1f} MB su un tetto di {max_total_mb} MB - "
+            "il log del giorno e la cartella dell'incidente in corso non sono cancellabili"
+        )
     return removed
 
 
@@ -157,20 +177,25 @@ def cleanup(config: dict, now: datetime, dry_run: bool = False, keep: tuple[Path
     retention = config.get("retention") or {}
     if not retention.get("enabled", True):
         return []
-    incidents_dir = Path(config.get("incidents", {}).get("dir", DEFAULT_INCIDENTS_DIR))
+    incidents_dir = Path((config.get("incidents") or {}).get("dir", DEFAULT_INCIDENTS_DIR))
     reference = _naive(now)
     intoccabili = {Path(path) for path in keep}
     items = _collect(config_mod.LOG_DIR, _log_when, retention.get("log_days", DEFAULT_DAYS))
     items += _collect(incidents_dir, _incident_when, retention.get("incident_days", DEFAULT_DAYS), directories=True)
-    items = [item for item in items if item.path not in intoccabili]
 
     removed: list[Path] = []
     kept: list[_Item] = []
     for item in items:
-        if item.when < reference - timedelta(days=item.days):
+        protetto = item.path in intoccabili
+        if not protetto and item.when < reference - timedelta(days=item.days):
             if _delete(item.path, f"piu' vecchio di {item.days} giorni", dry_run):
                 removed.append(item.path)
-        else:
-            kept.append(item)
-    removed += _enforce_cap(kept, retention.get("max_total_mb") or 0, dry_run)
+                continue
+        kept.append(item)
+
+    # Il tetto vale sullo spazio occupato: i protetti contano nel totale, ma non
+    # si toccano (vedi _enforce_cap: se sforano da soli lo dice il log).
+    total = sum(item.size for item in kept)
+    candidati = [item for item in kept if item.path not in intoccabili]
+    removed += _enforce_cap(candidati, total, retention.get("max_total_mb") or 0, dry_run)
     return removed
