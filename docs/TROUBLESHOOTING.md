@@ -55,6 +55,8 @@ Il log resta comunque su `docker logs emergency-stop` (stdout).
 - `iowait` e' in `/api/4/cpu`, non nel plugin `system`.
 - **Non usare `0.0` come valore mancante**: significherebbe "tutto ok" e impedirebbe
   lo stop proprio quando serve. Il codice salta il giro.
+- Con le metriche non leggibili la cattura dei log continua comunque (viene
+  prima del campionamento), ma la decisione di stop/restart e' sospesa.
 
 ## I log di un servizio fermato spariscono
 
@@ -83,12 +85,31 @@ riparte da zero. Il caso e' nel log del downscaler:
    e non tocca mai il log del giorno ne' la cartella dell'incidente in corso.
 5. La soglia e' in giorni interi: un file di 29 giorni e 23 ore resta.
 
+Se il log riporta `restano ... su un tetto di ... non sono cancellabili`, il
+tetto e' sforato dai file protetti: e' il comportamento voluto (meglio quello
+che perdere la cattura in corso).
+
+## I file dell'incidente si fermano prima della fine
+
+**Sintomo**: dentro `incidents/<timestamp>/` le righe finiscono a meta'
+incidente, o un container ha solo la finestra iniziale.
+
+- Il marker di cattura e' **per container** (`log_capture` in `state.json`): un
+  container che non risponde non avanza, e viene riletto appena il daemon torna.
+- Se in un giro ci sono piu' di `log_max_lines` righe, si scrivono le prime e il
+  resto arriva al giro successivo (nel log: `N righe in questo giro, il resto al
+  prossimo`).
+- Una riga `[cattura fallita: ...]` dice che `docker logs` non ha risposto: il
+  motivo e' li' e quel tratto viene riletto.
+
 ## Un incidente ha due cartelle con timestamp diversi
 
-Non deve succedere: la cartella e' una sola, con la data d'**inizio**, e la
-chiusura scrive nella stessa. Se ne trovi due, lo stato non e' stato salvato
-tra un giro e l'altro (`log_capture_since`/`incident_start` in `state.json`):
-controlla che il volume `state` sia montato e scrivibile.
+Non deve succedere: la cartella e' una sola, scelta all'apertura e salvata in
+`state.json` (`incident_dir`), e la chiusura scrive nella stessa. Se ne trovi
+due, lo stato non e' stato salvato tra un giro e l'altro: controlla che il
+volume `state` sia montato e scrivibile. Una cartella con suffisso (`..._2`)
+e' invece voluta: due incidenti hanno lo stesso orario al ritorno all'ora
+solare, e il secondo non deve sovrascrivere il primo.
 
 ## Un incidente si chiude senza aver fermato niente
 
