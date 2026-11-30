@@ -6,7 +6,7 @@
 
 | Cosa | Dove | Riletta |
 |---|---|---|
-| Soglie, Glances, Telegram, incidenti | `config.yaml` | a ogni giro (60s) |
+| Soglie, Glances, Telegram, incidenti, Kuma | `config.yaml` | a ogni giro (60s) |
 | Servizi gestiti | `services/<nome>.yaml` (nel deploy) / `examples/services/` (nel repo) | a ogni giro |
 | Flag `DRY_RUN` | `docker-compose.yml` -> `environment.DRY_RUN` | solo all'avvio |
 | Fuso orario | `docker-compose.yml` -> `environment.TZ` (`Europe/Rome`) | solo all'avvio |
@@ -47,6 +47,28 @@ non e' la configurazione reale del server.
 - `enabled`: attiva le notifiche.
 - `bot_token`, `chat_id`: credenziali del bot.
 
+### `kuma`
+
+Uptime Kuma: quando il downscaler ferma un servizio apre una **finestra di
+manutenzione** sui soli monitor elencati in `kuma_monitors` del file di servizio,
+e la chiude quando il servizio torna su.
+
+| Chiave | Significato | Default |
+|---|---|---|
+| `enabled` | apre/chiude le finestre. `false` = nessuna connessione a Kuma | `false` |
+| `url` | URL di Kuma, es. `http://10.0.0.5:3001` | vuoto |
+| `username` | utente del UI di Kuma (serve un utente, non la API key) | vuoto |
+| `password` | password. **Vuota = si legge da `KUMA_PASSWORD`** (env del container) | vuoto |
+| `timeout_sec` | timeout di connessione e delle chiamate socket.io | `10` |
+| `resume_delay_sec` | attesa fra `compose start` e riapertura dei monitor | `60` |
+
+La API key creata nel UI di Kuma **non** funziona qui: vale solo per `/metrics`.
+L'API di scrittura e' socket.io e vuole utente + password (Kuma 2 senza 2FA: con
+il 2FA il login scriptato chiederebbe il TOTP a ogni connessione).
+
+Se Kuma non risponde, il giro prosegue **senza aprire ne' chiudere niente** e lo
+scrive nel log: meglio il rumore di oggi che un alert silenziato.
+
 ### `incidents`
 
 | Chiave | Significato | Default |
@@ -86,6 +108,8 @@ compose_dir: /mnt/applicazioni/yml/docker/radarr
 compose_file: docker-compose.yml
 service_name:
   - radarr-radarr-1
+kuma_monitors:
+  - radarr
 can_stop: true
 can_restart: true
 one_shot: false
@@ -103,6 +127,7 @@ note: "il DB e' nel compose condiviso postgres-arr, deve restare su"
 | `can_restart` | il downscaler puo' riaccenderlo | `true` |
 | `one_shot` | batch da cron, nessun container residente | `false` |
 | `priority` | ordine di stop (piu' basso = fermato prima) | `100` |
+| `kuma_monitors` | nomi **esatti** dei monitor Uptime Kuma da silenziare quando il servizio si ferma | vuoto (mai toccato) |
 | `note` | libera, documenta la scelta | vuota |
 
 ### Regole sui campi
@@ -117,6 +142,26 @@ note: "il DB e' nel compose condiviso postgres-arr, deve restare su"
     `stopped_services` e non verrebbe mai piu' riacceso.
 - **`one_shot`** e' per i servizi da cron (`recyclarr`, `cleanuparr`): non hanno un
   container residente, quindi l'health-check non deve riavviarli ogni 60s.
+
+### `kuma_monitors`
+
+- **Solo mappatura esplicita.** Senza il campo il servizio non viene mai
+  toccato: i `can_stop: false` restano fuori per default, senza doverlo
+  ricordare. Non si deduce il servizio dal nome del container ne' dall'URL del
+  monitor: un rename silenzierebbe il monitor sbagliato.
+- **I nomi sono quelli esatti del monitor in Kuma.** Un nome che non esiste e'
+  un errore nel log e quel monitor non viene silenziato (la finestra non si
+  apre se non c'e' nessun id valido). Due monitor con lo stesso nome non si
+  silenziano: e' ambiguo.
+- **Ordine:** la finestra si apre PRIMA di `compose stop`. Se lo stop fallisce
+  si richiude subito, perche' il servizio e' ancora su e deve notificare.
+- **Riavvio:** `compose start` -> attesa `kuma.resume_delay_sec` (60s) ->
+  riapertura dei monitor. Se lo start fallisce non si aspetta: e' giu' davvero e
+  l'alert deve partire.
+- **Nessuna pausa di monitor:** il downscaler non chiama mai `pause_monitor` /
+  `resume_monitor`. Una pausa messa a mano resta com'e'.
+- **Una finestra per incidente:** contiene i monitor di tutti i servizi fermati,
+  si restringe man mano che tornano su e viene cancellata quando resta vuota.
 
 ## Servizi esclusi
 
