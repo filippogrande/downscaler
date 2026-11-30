@@ -166,3 +166,34 @@ def test_nessun_format_specifier_con_condizione(module, solo_codice):
     fmt_metric cita il pattern per spiegarlo.
     """
     assert ".1f if " not in solo_codice(REPO / "emergency-stop.py")
+
+
+def test_incidente_aperto_senza_servizi_fermati_viene_chiuso(
+    module, avvia_main, servizio, tmp_path, cattura_stati, monkeypatch, caplog
+):
+    """Nessuno stop riuscito: quando le metriche rientrano l'incidente si chiude.
+
+    Senza questa chiusura incident_start resterebbe valorizzato per sempre: la
+    cattura dei log continuerebbe a ogni giro e il report non partirebbe mai.
+    """
+    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr")])
+    avvia_main(
+        tmp_path,
+        ["emergency-stop", "--dry-run", "--simulate-iowait", "5", "--simulate-load", "2"],
+        state={
+            "mode": "monitor",
+            "incident_start": "2026-11-30T22:00:00",
+            "stopped_services": [],
+            "incident_services": [],
+            "failed_stops": ["radarr"],
+            "recovery_started_at": None,
+        },
+    )
+    salvati = cattura_stati()
+
+    with caplog.at_level(logging.INFO, logger="emergency-stop"):
+        module.main()
+
+    assert "chiudo l'incidente" in caplog.text
+    assert salvati[-1]["incident_start"] is None
+    assert salvati[-1]["mode"] == "monitor"

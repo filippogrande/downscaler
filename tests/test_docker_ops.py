@@ -1,6 +1,12 @@
 """Test delle operazioni Docker: running_containers, is_service_running, stop_service, start_service."""
 
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
+
+
+def _timeout():
+    """L'eccezione che subprocess.run solleva allo scadere del timeout."""
+    return TimeoutExpired(cmd="docker", timeout=120)
 
 
 def test_running_containers_confronto_esatto(module, monkeypatch):
@@ -180,3 +186,38 @@ def test_start_service_errore_restituisce_false(module, monkeypatch, servizio):
     )
 
     assert module.start_service(servizio("radarr")) is False
+
+
+def test_stop_service_timeout_con_container_fermo_e_un_successo(module, monkeypatch, servizio):
+    """Timeout di docker compose ma il container e' fermo: lo stop e' riuscito."""
+    monkeypatch.setattr(module, "DRY_RUN", False)
+
+    def fake_run(*args, **kwargs):
+        raise _timeout()
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module, "is_service_running", lambda s: False)
+
+    assert module.stop_service(servizio("radarr")) is True
+
+
+def test_stop_service_timeout_con_container_attivo_restituisce_false(module, monkeypatch, servizio):
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+    monkeypatch.setattr(module, "is_service_running", lambda s: True)
+
+    assert module.stop_service(servizio("radarr")) is False
+
+
+def test_start_service_timeout_non_crasha(module, monkeypatch, servizio):
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+
+    assert module.start_service(servizio("radarr")) is False
+
+
+def test_running_containers_timeout_non_crasha(module, monkeypatch):
+    """`docker ps` che non risponde non deve far morire il giro."""
+    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(_timeout()))
+
+    assert module.running_containers(["sonarr"]) == []
