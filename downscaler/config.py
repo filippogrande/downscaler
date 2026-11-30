@@ -17,7 +17,7 @@ from pathlib import Path
 import requests
 import yaml
 
-# ─── Path ────────────────────────────────────────────────
+# --- Path ------------------------------------------------
 #
 # I path si leggono da env perche' _setup_logging() gira a import: i test
 # impostano EMERGENCY_STOP_LOG_DIR prima di caricare questo modulo.
@@ -41,7 +41,7 @@ def daily_log_path(day: date | None = None) -> Path:
     """Path del log del giorno: `emergency-stop-YYYY-MM-DD.log`."""
     return LOG_DIR / f"{LOG_PREFIX}-{(day or date.today()).isoformat()}.log"
 
-# ─── Default di configurazione ─────────────────────────────
+# --- Default di configurazione -----------------------------
 #
 # Un config vecchio (manca una chiave aggiunta dopo) non deve far crashare
 # il container: le chiavi assenti prendono questi valori.
@@ -69,6 +69,22 @@ DEFAULTS = {
         "enabled": False,
         "bot_token": "",
         "chat_id": "",
+    },
+    # Uptime Kuma: quando il downscaler ferma un servizio apre una finestra di
+    # manutenzione sui SOLI monitor elencati in `kuma_monitors` del file di
+    # servizio. `enabled: false` = nessuna connessione, nessuna finestra.
+    # `password` vuota = si legge da KUMA_PASSWORD (env): il file di config del
+    # server non e' nel repo, ma un segreto in un file e' comunque peggio di
+    # una variabile d'ambiente.
+    "kuma": {
+        "enabled": False,
+        "url": "",
+        "username": "",
+        "password": "",
+        "timeout_sec": 10,
+        # Attesa fra `compose start` e la riapertura dei monitor: il servizio
+        # deve avere il tempo di passare l'health check del monitor.
+        "resume_delay_sec": 60,
     },
     "glances": {
         "url": "",
@@ -120,6 +136,16 @@ STATE_DEFAULTS = {
     "incident_dir": None,
     # La finestra pre-incidente si cattura una volta sola, dopo il primo stop.
     "pre_captured": False,
+    # Finestra di manutenzione Uptime Kuma aperta da NOI (l'id sta qui, non in
+    # Kuma: la riconciliazione chiude solo quello che abbiamo aperto noi).
+    #   maintenance_id -> id della finestra in Kuma, None se non ce n'e'
+    #   pending        -> servizio -> {monitor, monitor_ids, resume_at}
+    #                     `resume_at` e' la scadenza della riapertura dei monitor
+    #                     (ISO) e sostituisce lo `sleep` fra un giro e l'altro.
+    "kuma": {
+        "maintenance_id": None,
+        "pending": {},
+    },
 }
 
 # Eccezioni del parsing YAML: safe_load alza queste (o una sottoclasse).
@@ -169,7 +195,7 @@ def _normalize_state(state: dict) -> dict:
     return normalized
 
 
-# ─── Logging ──────────────────────────────────────────────
+# --- Logging ----------------------------------------------
 
 def _setup_logging() -> None:
     """Configura il logging su file del giorno e su stdout.
