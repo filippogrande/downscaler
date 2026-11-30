@@ -42,12 +42,9 @@ from __future__ import annotations
 import argparse
 import sys
 from datetime import datetime
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import yaml
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 # I test patchano MODULE.subprocess.run e MODULE.time.sleep (oggetti stdlib
 # condivisi): i nomi devono esistere in questo modulo anche se il codice non
@@ -181,6 +178,12 @@ def capture_incident_logs(config: dict, services_list: list[dict], state: dict, 
 def _active_paths(config: dict, state: dict) -> tuple[Path, ...]:
     """Path aperti in scrittura adesso: la retention non deve mai toccarli."""
     paths = [daily_log_path()]
+    # La cartella scelta all'apertura e' quella vera: ricostruirla dalla data
+    # sbaglierebbe quando il nome ha un suffisso (collisione all'ora solare).
+    salvata = state.get("incident_dir")
+    if salvata:
+        paths.append(Path(salvata))
+        return tuple(paths)
     raw = state.get("incident_start")
     if raw:
         try:
@@ -301,6 +304,11 @@ def main() -> None:
 
     health_check(services_list, state)
     actions = _build_actions()
+    now = datetime.now()
+    # Cattura PRIMA delle metriche: se Glances non risponde il giro finisce
+    # qui sotto, e la cattura dei log non deve fermarsi proprio quando il
+    # server e' sotto stress (che e' il caso in cui serve).
+    _capture_logs_if_incident(config, services_list, state, now, actions)
     sampled = monitoring.sample_metrics(config, state, args.simulate_iowait, args.simulate_load)
     if sampled is None:
         # Metriche non leggibili: non decidere nulla. Tornare 0.0 qui
@@ -311,8 +319,6 @@ def main() -> None:
     actions.save(state)
     _log_metrics(config, iowait_val, avg_iowait, load_val, avg_load)
 
-    now = datetime.now()
-    _capture_logs_if_incident(config, services_list, state, now, actions)
     if state["mode"] == "recovery":
         monitoring.handle_recovery(config, services_list, state, avg_iowait, avg_load, now, actions)
     else:
