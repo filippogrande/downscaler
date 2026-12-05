@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint, security e test
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/python-check@main
+        with:
+          lint-paths: emergency-stop.py downscaler/kuma.py tests/
+          bandit-targets: emergency-stop.py
+
+  image:
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker build
+        run: docker build -t downscaler:ci .
+      - name: Image imports package
+        run: docker run --rm --entrypoint python3 downscaler:ci -c "import downscaler"
