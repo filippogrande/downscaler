@@ -1,9 +1,7 @@
-name: CI
+# Check e immagine della singola PR. Il tag pr-N e' isolato: non tocca latest.
+name: CI (PR)
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
@@ -19,12 +17,29 @@ jobs:
           lint-paths: emergency-stop.py downscaler/kuma.py tests/
           bandit-targets: emergency-stop.py
 
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Secrets scan (gitleaks)
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/secrets-scan@main
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Security scan (trivy)
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/security-scan@main
+
   image:
     runs-on: ubuntu-latest
     needs: check
     steps:
       - uses: actions/checkout@v4
-      - name: Docker build
-        run: docker build -t downscaler:ci .
-      - name: Image imports package
-        run: docker run --rm --entrypoint python3 downscaler:ci -c "import downscaler"
+      - name: Build e push tag pr-N + sha
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/docker-build-push@main
+        with:
+          image: filippogrande/downscaler
+          tags: "pr-${{ github.event.pull_request.number }},sha"
+          username: ${{ secrets.DOCKERHUB_USER }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}

@@ -1,0 +1,31 @@
+# Gira sul merge in main: e' qui che si pubblica latest.
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint, security e test
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/python-check@main
+        with:
+          lint-paths: emergency-stop.py downscaler/kuma.py tests/
+          bandit-targets: emergency-stop.py
+
+  image:
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build e push latest + sha
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/docker-build-push@main
+        with:
+          image: filippogrande/downscaler
+          tags: "latest,sha"
+          username: ${{ secrets.DOCKERHUB_USER }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
