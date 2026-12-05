@@ -1,0 +1,7 @@
+# Eccezioni motivate a trivy. Ogni riga deve avere il perche', se no col tempo
+# diventa un silenzio e non un'eccezione.
+#
+# DS-0002 (Dockerfile senza USER non-root): downscaler pilota il Docker tramite
+# socket, quindi serve l'appartenenza al gruppo docker, che e' root-equivalente.
+# Girare come non-root non ridurrebbe la superficie d'attacco: nessun guadagno.
+DS-0002

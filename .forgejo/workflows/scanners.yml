@@ -1,0 +1,24 @@
+name: Scanner
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Secrets scan (gitleaks)
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/secrets-scan@main
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Security scan (trivy)
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/security-scan@main
