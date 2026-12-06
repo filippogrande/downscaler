@@ -1,0 +1,35 @@
+# Scansione a richiesta dell'intera directory (non del diff).
+# Si lancia a mano dall'UI: Actions -> Audit manuale -> Run workflow.
+name: Audit manuale
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: bugs oppure security
+        default: bugs
+      exposure:
+        description: lan oppure internet (solo con profile=security)
+        default: lan
+      paths:
+        description: cartella da scansionare
+        default: "."
+      max-files:
+        description: numero massimo di file
+        default: "200"
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Review del codice
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/llm-review@main
+        with:
+          profile: ${{ inputs.profile }}
+          exposure: ${{ inputs.exposure }}
+          scope: full
+          paths: ${{ inputs.paths }}
+          max-files: ${{ inputs.max-files }}
+          fail-on: none
+          api-key: ${{ secrets.OPENCODE_API_KEY }}
