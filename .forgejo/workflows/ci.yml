@@ -1,4 +1,12 @@
 # Check e immagine della singola PR. Il tag pr-N e' isolato: non tocca latest.
+#
+# Divisione dei ruoli:
+#  - gate deterministici (ruff, bandit, gitleaks, trivy) -> BLOCCANO
+#  - review LLM -> CONSIGLIA: e' aggirabile con prompt injection nel diff e non
+#    e' deterministico, quindi non puo' decidere lui se una PR passa.
+# Le action seguono @main: le PR su ci-templates non passano a caso e le action
+# cambiano spesso, quindi il pin a SHA costava manutenzione senza guadagno
+# reale in una LAN dove l'unico che scrive sui repo e' Filippo.
 name: CI (PR)
 
 on:
@@ -30,6 +38,35 @@ jobs:
       - uses: actions/checkout@v4
       - name: Security scan (trivy)
         uses: http://10.0.0.5:8300/Filippo/ci-templates/security-scan@main
+
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # continue-on-error: un guasto tecnico della review (chiave assente,
+      # quota, endpoint giu') non deve fermare la pipeline. Se la review non
+      # gira, il merge lo decide comunque una persona guardando i gate verdi.
+      - name: Review bug (consiglia soltanto)
+        continue-on-error: true
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/llm-review@main
+        with:
+          profile: bugs
+          scope: diff
+          fail-on: none
+          api-key: ${{ secrets.OPENCODE_API_KEY }}
+
+      - name: Review sicurezza (consiglia soltanto)
+        continue-on-error: true
+        uses: http://10.0.0.5:8300/Filippo/ci-templates/llm-review@main
+        with:
+          profile: security
+          exposure: lan
+          scope: diff
+          fail-on: none
+          api-key: ${{ secrets.OPENCODE_API_KEY }}
 
   image:
     runs-on: ubuntu-latest
