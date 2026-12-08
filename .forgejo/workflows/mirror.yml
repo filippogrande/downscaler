@@ -1,0 +1,41 @@
+# Copia settimanale su GitHub: solo main + i tag, mai --mirror.
+# Verifica dopo il push che GitHub abbia lo stesso commit: "push eseguito" non e' una prova.
+name: Mirror su GitHub
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push main e tag su GitHub
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_GH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::secret MIRROR_GH_TOKEN assente o vuoto: nessun push tentato"
+            exit 1
+          fi
+          URL="https://x-access-token:${GH_TOKEN}@github.com/filippogrande/downscaler.git"
+          LOCAL="$(git rev-parse HEAD)"
+          echo "commit locale: ${LOCAL:0:7}"
+
+          git remote add github "$URL"
+          git push github HEAD:main
+          git push github --tags
+
+          REMOTE="$(git ls-remote "$URL" refs/heads/main | awk '{print $1}')"
+          if [ "$LOCAL" != "$REMOTE" ]; then
+            echo "::error::GitHub main (${REMOTE:0:7}) diverso dal locale (${LOCAL:0:7})"
+            exit 1
+          fi
+          echo "verificato: main su GitHub = ${REMOTE:0:7}"
