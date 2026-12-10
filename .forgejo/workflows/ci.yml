@@ -18,7 +18,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Lint, security e test
         uses: http://10.0.0.5:8300/Filippo/ci-templates/python-check@main
         with:
@@ -28,21 +28,21 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Secrets scan (gitleaks)
         uses: http://10.0.0.5:8300/Filippo/ci-templates/secrets-scan@main
 
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Security scan (trivy)
         uses: http://10.0.0.5:8300/Filippo/ci-templates/security-scan@main
 
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -72,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: check
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build e push tag pr-N + sha
         uses: http://10.0.0.5:8300/Filippo/ci-templates/docker-build-push@main
         with:

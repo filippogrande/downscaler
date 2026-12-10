@@ -10,7 +10,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Lint, security e test
         uses: http://10.0.0.5:8300/Filippo/ci-templates/python-check@main
         with:
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: check
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build e push latest + sha
         uses: http://10.0.0.5:8300/Filippo/ci-templates/docker-build-push@main
         with:

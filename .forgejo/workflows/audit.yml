@@ -22,7 +22,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Review del codice
         uses: http://10.0.0.5:8300/Filippo/ci-templates/llm-review@main
         with:
