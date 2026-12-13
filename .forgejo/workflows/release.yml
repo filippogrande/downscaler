@@ -27,5 +27,6 @@ jobs:
         with:
           image: filippogrande/downscaler
           tags: "latest,sha"
+          platforms: linux/amd64,linux/arm64
           username: ${{ secrets.DOCKERHUB_USER }}
           token: ${{ secrets.DOCKERHUB_TOKEN }}
