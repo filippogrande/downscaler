@@ -56,7 +56,7 @@ jobs:
           profile: bugs
           scope: diff
           fail-on: none
-          api-key: ${{ secrets.OPENCODE_API_KEY }}
+          gateway-key: ${{ secrets.OPENCODE_API_KEY }}
 
       - name: Review sicurezza (consiglia soltanto)
         continue-on-error: true
@@ -66,7 +66,7 @@ jobs:
           exposure: lan
           scope: diff
           fail-on: none
-          api-key: ${{ secrets.OPENCODE_API_KEY }}
+          gateway-key: ${{ secrets.OPENCODE_API_KEY }}
 
   image:
     runs-on: ubuntu-latest

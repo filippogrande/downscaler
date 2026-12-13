@@ -32,4 +32,4 @@ jobs:
           paths: ${{ inputs.paths }}
           max-files: ${{ inputs.max-files }}
           fail-on: none
-          api-key: ${{ secrets.OPENCODE_API_KEY }}
+          gateway-key: ${{ secrets.OPENCODE_API_KEY }}
