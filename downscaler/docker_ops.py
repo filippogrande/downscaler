@@ -92,7 +92,7 @@ def _compose_cmd(service: dict) -> list[str]:
     return ["docker", "compose", "-f", str(service["compose_dir"] / service["compose_file"])]
 
 
-def stop_service(service: dict, is_running: Callable[[dict], bool] | None = None) -> bool:
+def stop_service(service: dict) -> bool:
     """Ferma un servizio con `docker compose stop` (mai in --dry-run).
 
     `stop` e NON `down`: `down` distrugge il container e con lui il suo log
@@ -100,10 +100,10 @@ def stop_service(service: dict, is_running: Callable[[dict], bool] | None = None
     piu' leggibili ne' catturabili. `stop` lascia il container al suo posto e
     `start` lo riaccende in un secondo, senza ricreare niente sotto carico.
 
-    `is_running` e' iniettato: i test patchano il nome a livello di modulo
-    di emergency-stop, non questa funzione.
+    La verifica dopo lo stop usa `ps_names()` direttamente: se `docker ps`
+    non risponde lo stato e' IGNOTO e lo stop va considerato fallito, non
+    riuscito (running_containers() ritorna [] anche in quel caso).
     """
-    check = is_running or is_service_running
     cmd = _compose_cmd(service) + ["stop"]
     if config_mod.DRY_RUN:
         log.info(f"[dry-run] STOP: {service['name']} -> {' '.join(cmd)}")
@@ -134,7 +134,11 @@ def stop_service(service: dict, is_running: Callable[[dict], bool] | None = None
         log.error(f"Errore stop {service['name']}: {result.stderr}")
         return False
     time.sleep(5)
-    if check(service):
+    names = ps_names()
+    if names is None:
+        log.error(f"STOP {service['name']}: `docker ps` non risponde, esito non determinabile: lo considero fallito")
+        return False
+    if set(service["service_names"]) & set(names):
         log.error(f"{service['name']} ancora attivo dopo stop!")
         return False
     log.info(f"OK {service['name']} spento correttamente")

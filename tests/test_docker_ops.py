@@ -100,7 +100,7 @@ def test_stop_service_ok(module, monkeypatch, servizio):
         lambda *args, **kwargs: comandi.append(args[0])
         or SimpleNamespace(returncode=0, stdout="", stderr=""),
     )
-    monkeypatch.setattr(module, "is_service_running", lambda s: False)
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", list)
 
     assert module.stop_service(servizio("radarr")) is True
 
@@ -127,9 +127,23 @@ def test_stop_service_ancora_attivo_restituisce_false(module, monkeypatch, servi
         "run",
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
     )
-    monkeypatch.setattr(module, "is_service_running", lambda s: True)
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", lambda: ["radarr-app-1"])
 
     assert module.stop_service(servizio("radarr")) is False
+
+
+def test_stop_service_ps_fallito_non_e_un_successo(module, monkeypatch, servizio, caplog):
+    """`docker ps` che non risponde dopo lo stop: esito ignoto, NON riuscito."""
+    monkeypatch.setattr(module, "DRY_RUN", False)
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr("downscaler.docker_ops.ps_names", lambda: None)
+
+    assert module.stop_service(servizio("radarr")) is False
+    assert "non determinabile" in caplog.text
 
 
 def test_start_service_dry_run_non_chiama_docker(module, monkeypatch, servizio):

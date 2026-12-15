@@ -165,8 +165,8 @@ def is_service_running(service: dict) -> bool:
 
 
 def stop_service(service: dict) -> bool:
-    """Ferma un servizio (wrapper iniettato: is_running di questo modulo)."""
-    return _docker_stop_service(service, is_running=is_service_running)
+    """Ferma un servizio."""
+    return _docker_stop_service(service)
 
 
 def collect_incident_snapshot(
