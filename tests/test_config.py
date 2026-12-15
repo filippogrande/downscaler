@@ -80,6 +80,14 @@ def test_normalize_state_completa_lo_stato_parziale(module):
     assert normalized["mode"] == "monitor"
 
 
+def test_normalize_state_completa_le_sezioni_annidate(module):
+    """Una sezione `kuma` parziale non deve perdere i default annidati."""
+    normalized = module._normalize_state({"kuma": {"pending": {"radarr": {}}}})
+
+    assert normalized["kuma"]["maintenance_id"] is None
+    assert normalized["kuma"]["pending"] == {"radarr": {}}
+
+
 def test_normalize_state_preserva_lo_stato_letto(module):
     state = {"mode": "recovery", "stopped_services": ["radarr"]}
 

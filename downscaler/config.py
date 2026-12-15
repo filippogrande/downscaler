@@ -201,7 +201,16 @@ def _normalize_state(state: dict) -> dict:
     del modulo, contaminando ogni stato caricato dopo.
     """
     normalized = copy.deepcopy(STATE_DEFAULTS)
-    normalized.update(state)
+    for key, value in state.items():
+        if isinstance(value, dict) and isinstance(normalized.get(key), dict):
+            # Sezioni annidate (es. `kuma`): un update superficiale
+            # sostituirebbe il default per intero e perderebbe le chiavi
+            # mancanti nel file salvato.
+            merged = copy.deepcopy(normalized[key])
+            merged.update(value)
+            normalized[key] = merged
+        else:
+            normalized[key] = value
     return normalized
 
 
