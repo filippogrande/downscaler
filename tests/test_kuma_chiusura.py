@@ -15,14 +15,14 @@ def test_release_non_perde_il_pending_se_kuma_fallisce(kuma):
     fake = kuma.FakeKuma()
     state = kuma.stato()
     finestra = kuma.finestra(fake, state)
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora)
-    finestra.open_for_service(kuma.servizio("karakeep", ["karakeep"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-bookmarks", ["example-bookmarks"]), kuma.ora)
 
     def add_ko(*args, **kwargs):
         raise UptimeKumaException(BOOM)
 
     fake.add_monitor_maintenance = add_ko
-    finestra.release("jellyfin", "start fallito")
+    finestra.release("example-media", "start fallito")
 
-    assert "jellyfin" in state["kuma"]["pending"]
+    assert "example-media" in state["kuma"]["pending"]
     assert fake.maintenances[1]["monitors"] == [1, 4]

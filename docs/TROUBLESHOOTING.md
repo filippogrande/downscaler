@@ -136,12 +136,12 @@ downscaler (`Errore stop ...` / `ancora attivo dopo stop`).
 E' il comportamento voluto (health-check). Per lavorare sul servizio:
 `docker compose stop emergency-stop`.
 
-## `sonarr` risulta in esecuzione per colpa di `sonarr-anime`
+## `example-batch` risulta in esecuzione per colpa di `example-batch-anime`
 
 Il confronto dei nomi container e' **esatto**, non per sottostringa. Se vedi
 questo sintoma e' tornato il bug: controlla `running_containers()`.
 
-Nota: `prowlarr` e `prowlarr_flaresolverr` sono nello STESSO compose, quindi
+Nota: `example-indexer` e `example-indexer_flaresolverr` sono nello STESSO compose, quindi
 `stop` li ferma insieme (voluto). Il matching resta esatto: flaresolverr non si
 ferma da solo.
 

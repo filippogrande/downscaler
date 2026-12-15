@@ -35,7 +35,7 @@ def test_cleanup_cancella_le_cartelle_incidente_vecchie(module, tmp_path, monkey
     vecchia = incidents / "2026-10-01_03-00-00"
     recente = incidents / "2026-11-29_03-00-00"
     (vecchia).mkdir(parents=True)
-    (vecchia / "radarr.log").write_text("x")
+    (vecchia / "example-web.log").write_text("x")
     recente.mkdir()
 
     removed = module.retention.cleanup(_config(tmp_path), NOW)
@@ -100,7 +100,7 @@ def test_cleanup_non_tocca_i_path_attivi(module, tmp_path, monkeypatch):
     incidents = tmp_path / "incidents"
     incorso = incidents / "2026-11-30_00-01-00"
     incorso.mkdir(parents=True)
-    (incorso / "radarr.log").write_text("x" * (700 * 1024))
+    (incorso / "example-web.log").write_text("x" * (700 * 1024))
 
     config = _config(tmp_path, max_total_mb=1)
     removed = module.retention.cleanup(config, NOW, keep=(attivo, incorso))

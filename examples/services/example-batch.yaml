@@ -1,0 +1,12 @@
+# Job batch lanciato da cron: nessun container residente.
+# can_restart: false perche' l'health-check non deve riavviarlo a ogni giro.
+name: example-batch
+compose_dir: /mnt/applicazioni/yml/docker/example-batch
+compose_file: docker-compose.yml
+service_name:
+  - example-batch
+can_stop: true
+can_restart: false
+one_shot: true
+priority: 80
+note: "job batch da cron; resta fermo fino al prossimo avvio schedulato"

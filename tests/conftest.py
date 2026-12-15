@@ -172,10 +172,10 @@ class FakeKuma:
 
     def __init__(self, monitors=None, eventi=None):
         self.monitors = monitors if monitors is not None else [
-            {"id": 1, "name": "jellyfin"},
-            {"id": 2, "name": "jellyfin-api"},
-            {"id": 3, "name": "nextcloud"},
-            {"id": 4, "name": "karakeep"},
+            {"id": 1, "name": "example-media"},
+            {"id": 2, "name": "example-media-api"},
+            {"id": 3, "name": "example-cloud"},
+            {"id": 4, "name": "example-bookmarks"},
         ]
         self.eventi = eventi if eventi is not None else []
         self.maintenances = {}

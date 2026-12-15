@@ -101,7 +101,7 @@ def _window(state: dict) -> dict:
 def _sanitize_pending(window: dict) -> None:
     """Scarta le voci di `pending` inutilizzabili e completa le chiavi.
 
-    Uno stato manomesso (`{"jellyfin": null}`, `monitor_ids` assente o con un
+    Uno stato manomesso (`{"example-media": null}`, `monitor_ids` assente o con un
     `None` dentro) faceva AttributeError/TypeError a meta' riconciliazione, e
     il giro moriva a ogni esecuzione perche' lo stato non veniva mai riscritto
     pulito. Scartare una voce riapre quei monitor: il verso sicuro, perche' un

@@ -36,7 +36,7 @@ def test_fine_incidente_chiude_la_finestra(kuma):
     """
     fake = kuma.FakeKuma()
     state = _stato(kuma)
-    servizio = kuma.servizio("jellyfin", ["jellyfin"])
+    servizio = kuma.servizio("example-media", ["example-media"])
     finestra = KumaWindow(kuma.config(), state, connect=lambda config: fake)
     finestra.open_for_service(servizio, kuma.ora)
     config = {**kuma.config(), "incidents": {"enabled": True}}
@@ -57,13 +57,13 @@ def test_voce_illeggibile_di_pending_non_fa_crashare(kuma):
     fake = kuma.FakeKuma()
     state = _stato(kuma)
     finestra = KumaWindow(kuma.config(), state, connect=lambda config: fake)
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora)
-    state["stopped_services"] = ["jellyfin"]
-    state["kuma"]["pending"]["jellyfin"]["monitor_ids"] = [1, None]
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media"]), kuma.ora)
+    state["stopped_services"] = ["example-media"]
+    state["kuma"]["pending"]["example-media"]["monitor_ids"] = [1, None]
     state["kuma"]["pending"]["rotto"] = None
 
     finestra.reconcile(kuma.ora)
 
     assert "rotto" not in state["kuma"]["pending"]
-    assert state["kuma"]["pending"]["jellyfin"]["monitor_ids"] == [1]
+    assert state["kuma"]["pending"]["example-media"]["monitor_ids"] == [1]
     assert fake.maintenances[1]["monitors"] == [1]

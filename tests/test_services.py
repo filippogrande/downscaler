@@ -29,10 +29,10 @@ def test_load_services_flag_default(module, scrivi_servizio, tmp_path):
 def test_load_services_accetta_nomi_multipli(module, scrivi_servizio, tmp_path):
     scrivi_servizio(
         "a.yaml",
-        "name: suwayomi\ncompose_dir: /x\nservice_name:\n  - suwayomi-sfw\n  - suwayomi-nsfw\n",
+        "name: example-reader\ncompose_dir: /x\nservice_name:\n  - example-reader-sfw\n  - example-reader-nsfw\n",
     )
 
-    assert module.load_services(tmp_path)[0]["service_names"] == ["suwayomi-sfw", "suwayomi-nsfw"]
+    assert module.load_services(tmp_path)[0]["service_names"] == ["example-reader-sfw", "example-reader-nsfw"]
 
 
 def test_load_services_accetta_nome_singolo_stringa(module, scrivi_servizio, tmp_path):
@@ -93,15 +93,15 @@ def test_load_services_directory_mancante_silenzioso(module, caplog):
     assert "Directory servizi non trovata" not in caplog.text
 
 
-def _compose_dir(tmp_path, nome="radarr"):
+def _compose_dir(tmp_path, nome="example-web"):
     directory = tmp_path / nome
     directory.mkdir()
-    (directory / "docker-compose.yml").write_text("services:\n  radarr:\n    image: x\n")
+    (directory / "docker-compose.yml").write_text("services:\n  example-web:\n    image: x\n")
     return directory
 
 
 def _servizio_con_dir(modulo_servizio, directory):
-    servizio = modulo_servizio("radarr", priority=60)
+    servizio = modulo_servizio("example-web", priority=60)
     servizio["compose_dir"] = directory
     return servizio
 
@@ -109,7 +109,7 @@ def _servizio_con_dir(modulo_servizio, directory):
 def test_check_service_files_selftest_ok(module, monkeypatch, tmp_path, servizio, mock_glances):
     directory = _compose_dir(tmp_path)
     servizi = [_servizio_con_dir(servizio, directory)]
-    monkeypatch.setattr(module, "running_containers", lambda names: ["radarr-app-1"])
+    monkeypatch.setattr(module, "running_containers", lambda names: ["example-web-app-1"])
     config = {"glances": {"url": "http://x"}, "monitor": {"metric": "iowait"}}
 
     module.check_service_files.selftest = True
@@ -139,7 +139,7 @@ def test_check_service_files_chiama_docker_senza_selftest(module, monkeypatch, t
     directory = _compose_dir(tmp_path)
     servizi = [_servizio_con_dir(servizio, directory)]
     comandi = []
-    monkeypatch.setattr(module, "running_containers", lambda names: ["radarr-app-1"])
+    monkeypatch.setattr(module, "running_containers", lambda names: ["example-web-app-1"])
     monkeypatch.setattr(
         module.subprocess,
         "run",
@@ -163,15 +163,15 @@ def test_load_services_senza_kuma_monitors_non_tocca_kuma(module, scrivi_servizi
 
 
 def test_load_services_legge_kuma_monitors(module, scrivi_servizio, tmp_path):
-    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\nkuma_monitors:\n  - Jellyfin\n  - jellyfin-api\n")
+    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\nkuma_monitors:\n  - ExampleMedia\n  - example-media-api\n")
 
-    assert module.load_services(tmp_path)[0]["kuma_monitors"] == ["Jellyfin", "jellyfin-api"]
+    assert module.load_services(tmp_path)[0]["kuma_monitors"] == ["ExampleMedia", "example-media-api"]
 
 
 def test_load_services_accetta_un_solo_nome_kuma(module, scrivi_servizio, tmp_path):
-    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\nkuma_monitors: jellyfin\n")
+    scrivi_servizio("a.yaml", "name: a\ncompose_dir: /x\nkuma_monitors: example-media\n")
 
-    assert module.load_services(tmp_path)[0]["kuma_monitors"] == ["jellyfin"]
+    assert module.load_services(tmp_path)[0]["kuma_monitors"] == ["example-media"]
 
 
 def test_load_services_kuma_monitors_di_tipo_sbagliato_e_errore(module, scrivi_servizio, tmp_path, caplog):

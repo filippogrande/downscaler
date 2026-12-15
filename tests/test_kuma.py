@@ -38,22 +38,22 @@ def test_manutenzione_aperta_prima_dello_stop(kuma):
         return True
 
     monitoring._stop_one(
-        {}, state, kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora, kuma.azioni(finestra, stop=stop_con_evento)
+        {}, state, kuma.servizio("example-media", ["example-media"]), kuma.ora, kuma.azioni(finestra, stop=stop_con_evento)
     )
 
     eventi = nomi_eventi(fake)
     assert "stop" in eventi
     assert eventi.index("add_monitor_maintenance") < eventi.index("stop")
     assert state["kuma"]["maintenance_id"] == 1
-    assert state["kuma"]["pending"]["jellyfin"]["monitor_ids"] == [1]
+    assert state["kuma"]["pending"]["example-media"]["monitor_ids"] == [1]
 
 
 def test_la_finestra_contiene_solo_i_monitor_mappati(kuma):
-    """`nextcloud` non e' nel file di servizio: non deve mai finire nella finestra."""
+    """`example-cloud` non e' nel file di servizio: non deve mai finire nella finestra."""
     fake = kuma.FakeKuma()
     finestra = kuma.finestra(fake, kuma.stato())
 
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media"]), kuma.ora)
 
     assert fake.maintenances[1]["monitors"] == [1]
 
@@ -66,14 +66,14 @@ def test_stop_fallito_chiude_subito_la_manutenzione(kuma):
     finestra = kuma.finestra(fake, state)
 
     monitoring._stop_one(
-        {}, state, kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora, kuma.azioni(finestra, stop=lambda service: False)
+        {}, state, kuma.servizio("example-media", ["example-media"]), kuma.ora, kuma.azioni(finestra, stop=lambda service: False)
     )
 
     eventi = nomi_eventi(fake)
     assert "pause_maintenance" in eventi
     assert "delete_maintenance" in eventi
     assert state["kuma"] == {"maintenance_id": None, "pending": {}}
-    assert state["failed_stops"] == ["jellyfin"]
+    assert state["failed_stops"] == ["example-media"]
 
 
 # -- riavvio riuscito: chiusura dopo il delay ------------------------------
@@ -83,17 +83,17 @@ def test_monitor_riaperti_dopo_il_delay_su_start_riuscito(kuma):
     state = kuma.stato(
         mode="recovery",
         recovery_started_at="2020-01-01T00:00:00",
-        stopped_services=["jellyfin"],
-        incident_services=["jellyfin"],
+        stopped_services=["example-media"],
+        incident_services=["example-media"],
     )
     finestra = kuma.finestra(fake, state)
-    servizio = kuma.servizio("jellyfin", ["jellyfin"])
+    servizio = kuma.servizio("example-media", ["example-media"])
     finestra.open_for_service(servizio, kuma.ora)
 
     monitoring._restart_next_service(kuma.config(), [servizio], state, kuma.azioni(finestra), kuma.ora)
 
     assert state["stopped_services"] == []
-    scadenza = datetime.fromisoformat(state["kuma"]["pending"]["jellyfin"]["resume_at"])
+    scadenza = datetime.fromisoformat(state["kuma"]["pending"]["example-media"]["resume_at"])
     assert scadenza == kuma.ora + timedelta(seconds=60)
 
     # Prima della scadenza il monitor resta silenziato.
@@ -115,8 +115,8 @@ def test_riconciliazione_dopo_il_delay_non_richiede_il_giro_di_recovery(kuma):
         kuma={
             "maintenance_id": 1,
             "pending": {
-                "jellyfin": {
-                    "monitors": ["jellyfin"],
+                "example-media": {
+                    "monitors": ["example-media"],
                     "monitor_ids": [1],
                     "resume_at": (kuma.ora - timedelta(seconds=1)).isoformat(),
                 }
@@ -135,9 +135,9 @@ def test_riconciliazione_dopo_il_delay_non_richiede_il_giro_di_recovery(kuma):
 def test_start_fallito_riapre_i_monitor_subito(kuma):
     """Il servizio e' giu' davvero: niente attesa, l'alert deve partire subito."""
     fake = kuma.FakeKuma()
-    state = kuma.stato(mode="recovery", stopped_services=["jellyfin"], incident_services=["jellyfin"])
+    state = kuma.stato(mode="recovery", stopped_services=["example-media"], incident_services=["example-media"])
     finestra = kuma.finestra(fake, state)
-    servizio = kuma.servizio("jellyfin", ["jellyfin"])
+    servizio = kuma.servizio("example-media", ["example-media"])
     finestra.open_for_service(servizio, kuma.ora)
 
     monitoring._restart_next_service(
@@ -149,7 +149,7 @@ def test_start_fallito_riapre_i_monitor_subito(kuma):
     assert "delete_maintenance" in eventi
     assert state["kuma"] == {"maintenance_id": None, "pending": {}}
     # resta fermo: il prossimo giro riprova lo start
-    assert state["stopped_services"] == ["jellyfin"]
+    assert state["stopped_services"] == ["example-media"]
 
 
 # -- riconciliazione: mai tocchi esterni -----------------------------------
@@ -170,8 +170,8 @@ def test_il_downscaler_non_pausa_mai_un_monitor(kuma):
     fake = kuma.FakeKuma()
     finestra = kuma.finestra(fake, kuma.stato())
 
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora)
-    finestra.release("jellyfin", "stop fallito")
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media"]), kuma.ora)
+    finestra.release("example-media", "stop fallito")
 
     assert "pause_monitor" not in nomi_eventi(fake)
     assert "resume_monitor" not in nomi_eventi(fake)
@@ -183,19 +183,19 @@ def test_una_sola_finestra_per_incidente(kuma):
     state = kuma.stato()
     finestra = kuma.finestra(fake, state)
 
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin", "jellyfin-api"]), kuma.ora)
-    finestra.open_for_service(kuma.servizio("karakeep", ["karakeep"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media", "example-media-api"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-bookmarks", ["example-bookmarks"]), kuma.ora)
 
     assert nomi_eventi(fake).count("add_maintenance") == 1
     assert fake.maintenances[1]["monitors"] == [1, 2, 4]
 
     # Torna su un servizio: la finestra si restringe ma resta aperta.
-    finestra.release("jellyfin", "start fallito")
+    finestra.release("example-media", "start fallito")
     assert fake.maintenances[1]["monitors"] == [4]
     assert state["kuma"]["maintenance_id"] == 1
 
     # Ultimo servizio: la finestra si chiude e si cancella.
-    finestra.release("karakeep", "start fallito")
+    finestra.release("example-bookmarks", "start fallito")
     assert state["kuma"] == {"maintenance_id": None, "pending": {}}
 
 
@@ -203,8 +203,8 @@ def test_release_all_chiude_la_finestra_a_fine_incidente(kuma):
     fake = kuma.FakeKuma()
     state = kuma.stato()
     finestra = kuma.finestra(fake, state)
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora)
-    finestra.open_for_service(kuma.servizio("karakeep", ["karakeep"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-bookmarks", ["example-bookmarks"]), kuma.ora)
 
     finestra.release_all()
 
@@ -218,7 +218,7 @@ def test_finestra_cancellata_a_mano_viene_dimenticata(kuma):
     state = kuma.stato(
         kuma={
             "maintenance_id": 9,
-            "pending": {"jellyfin": {"monitors": ["jellyfin"], "monitor_ids": [1], "resume_at": None}},
+            "pending": {"example-media": {"monitors": ["example-media"], "monitor_ids": [1], "resume_at": None}},
         }
     )
     finestra = kuma.finestra(fake, state)
@@ -236,7 +236,7 @@ def test_dry_run_non_tocca_kuma(module, monkeypatch, kuma):
     state = kuma.stato()
     finestra = kuma.finestra(fake, state)
 
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media"]), kuma.ora)
     finestra.reconcile(kuma.ora)
 
     assert fake.eventi == []
@@ -247,7 +247,7 @@ def test_servizio_senza_mappatura_non_tocca_kuma(kuma):
     fake = kuma.FakeKuma()
     finestra = kuma.finestra(fake, kuma.stato())
 
-    finestra.open_for_service(kuma.servizio("radarr"), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-web"), kuma.ora)
 
     assert fake.eventi == []
 
@@ -258,7 +258,7 @@ def test_monitor_inesistente_non_apre_una_finestra_vuota(kuma, caplog):
     state = kuma.stato()
     finestra = kuma.finestra(fake, state)
 
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin-inesistente"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media-inesistente"]), kuma.ora)
 
     assert "add_maintenance" not in nomi_eventi(fake)
     assert state["kuma"] == {"maintenance_id": None, "pending": {}}
@@ -289,12 +289,12 @@ def test_connessione_fallita_prosegue_senza_finestre(kuma, caplog):
     monitoring._stop_one(
         {},
         state,
-        kuma.servizio("jellyfin", ["jellyfin"]),
+        kuma.servizio("example-media", ["example-media"]),
         kuma.ora,
         kuma.azioni(finestra, stop=lambda service: fermati.append(service["name"]) or True),
     )
 
-    assert fermati == ["jellyfin"]
+    assert fermati == ["example-media"]
     assert state["kuma"] == {"maintenance_id": None, "pending": {}}
     assert "non raggiungibile" in caplog.text
 
@@ -307,11 +307,11 @@ def test_kuma_irraggiungibile_non_si_ritenta_nello_stesso_giro(kuma):
         tentativi.append(1)
         raise UptimeKumaException(CONNESSIONE_KO)
 
-    state = kuma.stato(stopped_services=["jellyfin", "karakeep"])
+    state = kuma.stato(stopped_services=["example-media", "example-bookmarks"])
     finestra = KumaWindow(kuma.config(), state, connect=connect_ko)
 
-    finestra.open_for_service(kuma.servizio("jellyfin", ["jellyfin"]), kuma.ora)
-    finestra.open_for_service(kuma.servizio("karakeep", ["karakeep"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-media", ["example-media"]), kuma.ora)
+    finestra.open_for_service(kuma.servizio("example-bookmarks", ["example-bookmarks"]), kuma.ora)
     finestra.reconcile(kuma.ora)
 
     assert tentativi == [1]
@@ -325,7 +325,7 @@ def test_kuma_irraggiungibile_non_perde_la_finestra_tracciata(kuma):
 
     aperta = {
         "maintenance_id": 5,
-        "pending": {"jellyfin": {"monitors": ["jellyfin"], "monitor_ids": [1], "resume_at": None}},
+        "pending": {"example-media": {"monitors": ["example-media"], "monitor_ids": [1], "resume_at": None}},
     }
     state = kuma.stato(kuma=aperta)
     finestra = KumaWindow(kuma.config(), state, connect=connect_ko)

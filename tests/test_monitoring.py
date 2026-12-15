@@ -189,15 +189,15 @@ def test_il_timer_kuma_parte_dall_istante_dello_start(module, monkeypatch):
         kuma=timer,
     )
     now = module.datetime(2026, 11, 30, 22, 0, 0)
-    state = {"stopped_services": ["jellyfin"]}
+    state = {"stopped_services": ["example-media"]}
 
     module.monitoring._restart_next_service(
         {"recovery": {"restart_delay_sec": 300}},
-        [{"name": "jellyfin", "can_restart": True}],
+        [{"name": "example-media", "can_restart": True}],
         state,
         actions,
         now,
     )
 
-    assert timer.riprese == [("jellyfin", now)]
+    assert timer.riprese == [("example-media", now)]
     assert state["stopped_services"] == []

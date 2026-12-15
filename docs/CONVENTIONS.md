@@ -53,7 +53,7 @@
 
 ## Task tracking
 
-- Task tracked in Vikunja. Chiudi solo quando il fix e' mergiato E verificato.
+- Task tracked nel task tracker del proprietario (fuori dal repo). Chiudi solo quando il fix e' mergiato E verificato.
 
 ## PR
 

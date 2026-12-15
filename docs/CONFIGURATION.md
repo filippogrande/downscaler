@@ -118,18 +118,18 @@ crashare il container.
 Un file per servizio in `services/<nome>.yaml`:
 
 ```yaml
-name: radarr
-compose_dir: /mnt/applicazioni/yml/docker/radarr
+name: example-web
+compose_dir: /mnt/applicazioni/yml/docker/example-web
 compose_file: docker-compose.yml
 service_name:
-  - radarr-radarr-1
+  - example-web-app-1
 kuma_monitors:
-  - radarr
+  - example-web
 can_stop: true
 can_restart: true
 one_shot: false
 priority: 60
-note: "il DB e' nel compose condiviso postgres-arr, deve restare su"
+note: "servizio applicativo normale; i monitor in Kuma vanno silenziati durante lo stop"
 ```
 
 | Campo | Significato | Default |
@@ -158,7 +158,7 @@ note: "il DB e' nel compose condiviso postgres-arr, deve restare su"
     downscaler non puo' riaccendere deve farsi vedere, non restare muto).
   - Un solo `enabled: false` creerebbe un buco: il servizio finirebbe in
     `stopped_services` e non verrebbe mai piu' riacceso.
-- **`one_shot`** e' per i servizi da cron (`recyclarr`, `cleanuparr`): non hanno un
+- **`one_shot`** e' per i servizi da cron (es. `example-batch`, `example-cleanup`): non hanno un
   container residente, quindi l'health-check non deve riavviarli ogni 60s.
 
 ### `kuma_monitors`
@@ -183,12 +183,12 @@ note: "il DB e' nel compose condiviso postgres-arr, deve restare su"
 
 ## Servizi esclusi
 
-I servizi non in `services/` non vengono toccati. Attualmente esclusi:
+I servizi non in `services/` non vengono toccati. Restano esclusi:
 
-- **Vikunja** — sempre su per preferenza
-- **`arr`** — DB condiviso degli *arr, deve restare su
-- **`emergency-stop` e `hermes-agent`** — non si spengono da soli
-- **`docker`/`images`/`scripts`/`services.json`/`runtipi`/`sure`/`ytdl-sub`/`domain-watchdog`** — nessun container attivo o non servizi applicativi
+- **il task tracker** — sempre su per preferenza
+- **il database condiviso** — serve a piu' servizi, deve restare su
+- **`emergency-stop` e il suo agente** — non si spengono da soli
+- **`docker`/`images`/`scripts`/`services.json` e simili** — nessun container attivo o non servizi applicativi
 
-**Suwayomi** e' un unico servizio: sfw, nsfw e gluetun condividono lo stesso compose
-e vanno giu' insieme.
+**Servizi con piu' container nello stesso compose** (es. `example-reader` con sfw,
+nsfw e vpn) vanno giu' insieme: il match resta esatto sul singolo container.

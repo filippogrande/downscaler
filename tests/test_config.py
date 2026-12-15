@@ -82,16 +82,16 @@ def test_normalize_state_completa_lo_stato_parziale(module):
 
 def test_normalize_state_completa_le_sezioni_annidate(module):
     """Una sezione `kuma` parziale non deve perdere i default annidati."""
-    normalized = module._normalize_state({"kuma": {"pending": {"radarr": {}}}})
+    normalized = module._normalize_state({"kuma": {"pending": {"example-web": {}}}})
 
     assert normalized["kuma"]["maintenance_id"] is None
-    assert normalized["kuma"]["pending"] == {"radarr": {}}
+    assert normalized["kuma"]["pending"] == {"example-web": {}}
 
 
 def test_normalize_state_preserva_lo_stato_letto(module):
-    state = {"mode": "recovery", "stopped_services": ["radarr"]}
+    state = {"mode": "recovery", "stopped_services": ["example-web"]}
 
     normalized = module._normalize_state(state)
 
     assert normalized["mode"] == "recovery"
-    assert normalized["stopped_services"] == ["radarr"]
+    assert normalized["stopped_services"] == ["example-web"]

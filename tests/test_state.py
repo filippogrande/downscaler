@@ -37,13 +37,13 @@ def test_load_state_file_assente_usa_i_default(module, tmp_path, monkeypatch):
 
 def test_load_state_legge_lo_stato_escritto(module, tmp_path, monkeypatch):
     state_path = tmp_path / "state.json"
-    state_path.write_text(json.dumps({"mode": "recovery", "stopped_services": ["radarr"]}))
+    state_path.write_text(json.dumps({"mode": "recovery", "stopped_services": ["example-web"]}))
     monkeypatch.setattr(module, "STATE_PATH", state_path)
 
     state = module.load_state()
 
     assert state["mode"] == "recovery"
-    assert state["stopped_services"] == ["radarr"]
+    assert state["stopped_services"] == ["example-web"]
 
 
 def test_save_state_dry_run_non_scrive(module, tmp_path, monkeypatch):
@@ -61,9 +61,9 @@ def test_save_state_scrive_il_file(module, tmp_path, monkeypatch):
     state_path = tmp_path / "state.json"
     monkeypatch.setattr(module, "STATE_PATH", state_path)
 
-    assert module.save_state({"mode": "monitor", "stopped_services": ["radarr"]}) is True
+    assert module.save_state({"mode": "monitor", "stopped_services": ["example-web"]}) is True
 
-    assert json.loads(state_path.read_text()) == {"mode": "monitor", "stopped_services": ["radarr"]}
+    assert json.loads(state_path.read_text()) == {"mode": "monitor", "stopped_services": ["example-web"]}
 
 
 def test_send_telegram_disabilitato_non_invia(module, monkeypatch):
@@ -152,7 +152,7 @@ def test_save_state_non_muore_se_il_disco_non_scrive(module, tmp_path, monkeypat
 def test_lo_stato_non_resta_a_meta(module, tmp_path, monkeypatch):
     """Si scrive su un temporaneo e si rinomina: niente state.json troncato."""
     percorso = tmp_path / "state.json"
-    percorso.write_text('{"mode": "monitor", "stopped_services": ["radarr"]}')
+    percorso.write_text('{"mode": "monitor", "stopped_services": ["example-web"]}')
     monkeypatch.setattr(module, "STATE_PATH", percorso)
 
     module.save_state({"mode": "recovery"})

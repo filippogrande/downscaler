@@ -61,7 +61,7 @@ shell dell'host non entrano nel container.
 | `emergency-stop.py` | entry point: `main()`, argomenti, wrapper |
 | `downscaler/` | la logica: config, servizi, monitoring, docker, stato, incidenti, kuma |
 | `tests/` | test, un file per modulo |
-| `examples/services/` | un file di servizio d'esempio per servizio del server |
+| `examples/services/` | tre file di servizio d'esempio con nomi generici (web, batch, db) |
 | `docs/` | la documentazione (mappa, architettura, operazioni) |
 
 ## Indice

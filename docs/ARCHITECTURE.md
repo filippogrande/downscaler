@@ -86,8 +86,8 @@ Ogni incidente produce UNA cartella, con la data d'inizio nel nome:
 
 ```
 incidents/2026-10-17_22-30-15/
-  ├── radarr-radarr-1.log   <- log del container: pre-incidente + tutto l'incidente
-  ├── sonarr.log
+  ├── example-web-app-1.log   <- log del container: pre-incidente + tutto l'incidente
+  ├── example-batch.log
   ├── metrics.json          <- lista dei campioni (inizio e fine) di iowait/load
   └── summary.txt           <- durata, servizi fermati, container catturati
 ```
@@ -242,5 +242,5 @@ Da Glances 4.0 l'API e' `/api/4/`: la vecchia `/api/3/` non esiste piu' (rispond
   gitignored. `tests/test_credenziali_kuma.py` fallisce se qualcuno ricommitta
   credenziali.
 - **Dipendenze**: `requirements.txt` usa `>=` o `==` con versioni minime esplicite.
-- **Confronto nomi container**: esatto, non per sottostringa: `sonarr` non deve
-  mai risultare in esecuzione per colpa di `sonarr-anime`.
+- **Confronto nomi container**: esatto, non per sottostringa: `example-batch` non deve
+  mai risultare in esecuzione per colpa di `example-batch-anime`.

@@ -1,0 +1,13 @@
+# Servizio condiviso che non va mai fermato.
+# can_stop: false lo esclude dallo stop; can_restart: true permette
+# all'health-check di riaccenderlo se cade.
+name: example-db
+compose_dir: /mnt/applicazioni/yml/docker/example-db
+compose_file: docker-compose.yml
+service_name:
+  - example-db
+can_stop: false
+can_restart: true
+one_shot: false
+priority: 10
+note: "database condiviso: non si ferma mai, ma puo' essere riacceso"

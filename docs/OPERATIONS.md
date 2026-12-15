@@ -77,8 +77,9 @@ docker compose pull && docker compose up -d
 
 ## Aggiungere un servizio gestito
 
-1. Crea `examples/services/<nome>.yaml` con `name`, `compose_dir` (path assoluto),
-   `priority` e, se serve, `can_stop`/`can_restart`/`one_shot`.
+1. Crea `services/<nome>.yaml` partendo da un modello in `examples/services/`
+   (web, batch, db), con `name`, `compose_dir` (path assoluto), `priority` e,
+   se serve, `can_stop`/`can_restart`/`one_shot`.
 2. Controlla che `name` corrisponda **esattamente** al nome del container:
    `docker ps --format '{{.Names}}'`.
 3. Copialo nella cartella di deploy (`services/`).
@@ -123,8 +124,8 @@ connessione.
 
    ```yaml
    kuma_monitors:
-     - Jellyfin
-     - jellyfin-api
+     - ExampleMedia
+     - example-media-api
    ```
 
 4. Riavvia il container per far leggere il `.env` (`docker compose up -d`) e

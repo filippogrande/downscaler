@@ -10,7 +10,8 @@ cd /mnt/applicazioni/yml/docker/emergency-stop
 
 cp /mnt/applicazioni/emergency-stop-repo/docker-compose.yml .
 cp /mnt/applicazioni/emergency-stop-repo/config.yaml .
-cp -r /mnt/applicazioni/emergency-stop-repo/examples/services/* services/
+# examples/services/ sono modelli generici: copiali in services/ e adattali
+cp /mnt/applicazioni/emergency-stop-repo/examples/services/*.yaml services/
 
 # .env con le credenziali (Uptime Kuma): il file VERO non e' nel repo
 cp /mnt/applicazioni/emergency-stop-repo/.env.example .env

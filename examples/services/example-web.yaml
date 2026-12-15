@@ -1,0 +1,15 @@
+# Servizio applicativo normale: si ferma e si riavvia.
+# I monitor elencati in kuma_monitors vengono silenziati durante lo stop.
+name: example-web
+compose_dir: /mnt/applicazioni/yml/docker/example-web
+compose_file: docker-compose.yml
+service_name:
+  - example-web-app-1
+can_stop: true
+can_restart: true
+one_shot: false
+priority: 60
+kuma_monitors:
+  - example-web
+  - example-web-api
+note: "servizio normale; i monitor in Kuma vanno silenziati durante lo stop"

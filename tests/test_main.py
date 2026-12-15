@@ -14,8 +14,8 @@ def _stato_recovery(fermati=None):
     return {
         "mode": "recovery",
         "recovery_started_at": RECOVERY_STARTED,
-        "stopped_services": list(fermati if fermati is not None else ["radarr"]),
-        "incident_services": ["radarr"],
+        "stopped_services": list(fermati if fermati is not None else ["example-web"]),
+        "incident_services": ["example-web"],
         "incident_start": RECOVERY_STARTED,
     }
 
@@ -28,7 +28,7 @@ def test_allarme_logga_invece_di_crasha(module, avvia_main, servizio, tmp_path, 
     che Python rifiuta. Il crash era nel ramo di allarme, cioe' proprio quando
     il downscaler doveva spegnere un servizio.
     """
-    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr")])
+    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("example-web")])
     avvia_main(
         tmp_path,
         ["emergency-stop", "--dry-run", "--simulate-iowait", "5", "--simulate-load", "430"],
@@ -50,7 +50,7 @@ def test_recovery_ancora_sopra_soglia_restart_non_riavvia(module, avvia_main, se
     cui quel log viene emesso. Sotto la soglia di stop, cioe' il recovery puo
     ancora aspettare.
     """
-    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr")])
+    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("example-web")])
     avvia_main(
         tmp_path,
         ["emergency-stop", "--dry-run", "--simulate-iowait", "70", "--simulate-load", "2"],
@@ -71,7 +71,7 @@ def test_recovery_can_restart_false_non_riavvia(module, avvia_main, servizio, tm
     Senza questo controllo il recovery riavvia servizi che il health check
     salta correttamente.
     """
-    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr", can_restart=False)])
+    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("example-web", can_restart=False)])
     avvia_main(
         tmp_path,
         ["emergency-stop", "--dry-run", "--simulate-iowait", "5", "--simulate-load", "2"],
@@ -87,7 +87,7 @@ def test_recovery_can_restart_false_non_riavvia(module, avvia_main, servizio, tm
 
     assert avvii == []
     assert salvati
-    assert "radarr" not in salvati[-1]["stopped_services"]
+    assert "example-web" not in salvati[-1]["stopped_services"]
     assert "can_restart=false" in caplog.text
 
 
@@ -97,7 +97,7 @@ def test_recovery_metriche_risalite_torna_a_monitor(module, avvia_main, servizio
     Senza questo controllo il sistema restava bloccato a riavviare senza mai
     tornare a stoppare.
     """
-    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr")])
+    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("example-web")])
     avvia_main(
         tmp_path,
         ["emergency-stop", "--dry-run", "--simulate-iowait", "90", "--simulate-load", "2"],
@@ -118,7 +118,7 @@ def test_recovery_metriche_risalite_torna_a_monitor(module, avvia_main, servizio
 
 def test_super_stop_load_critica_ferma_due_servizi(module, avvia_main, servizio, tmp_path, monkeypatch, caplog):
     """load oltre la soglia critica: ne ferma due invece di uno."""
-    servizi = [servizio("radarr", priority=60), servizio("sonarr", priority=70)]
+    servizi = [servizio("example-web", priority=60), servizio("example-batch", priority=70)]
     avvia_main(tmp_path, ["emergency-stop", "--dry-run", "--simulate-load", "12"], services=servizi)
     fermati = []
     monkeypatch.setattr(module, "stop_service", lambda s: fermati.append(s["name"]) or True)
@@ -126,13 +126,13 @@ def test_super_stop_load_critica_ferma_due_servizi(module, avvia_main, servizio,
     with caplog.at_level(logging.INFO, logger="emergency-stop"):
         module.main()
 
-    assert fermati == ["radarr", "sonarr"]
+    assert fermati == ["example-web", "example-batch"]
     assert "SUPER-STOP" in caplog.text
 
 
 def test_super_stop_iowait_critico_ferma_due_servizi(module, avvia_main, servizio, tmp_path, monkeypatch, caplog):
     """iowait oltre la soglia critica: ne ferma due invece di uno."""
-    servizi = [servizio("radarr", priority=60), servizio("sonarr", priority=70)]
+    servizi = [servizio("example-web", priority=60), servizio("example-batch", priority=70)]
     avvia_main(tmp_path, ["emergency-stop", "--dry-run", "--simulate-iowait", "96"], services=servizi)
     fermati = []
     monkeypatch.setattr(module, "stop_service", lambda s: fermati.append(s["name"]) or True)
@@ -140,13 +140,13 @@ def test_super_stop_iowait_critico_ferma_due_servizi(module, avvia_main, servizi
     with caplog.at_level(logging.INFO, logger="emergency-stop"):
         module.main()
 
-    assert fermati == ["radarr", "sonarr"]
+    assert fermati == ["example-web", "example-batch"]
     assert "SUPER-STOP" in caplog.text
 
 
 def test_stop_normale_ferma_un_servizio(module, avvia_main, servizio, tmp_path, monkeypatch, caplog):
     """Sotto la soglia critica il downscale resta graduale: un servizio alla volta."""
-    servizi = [servizio("radarr", priority=60), servizio("sonarr", priority=70)]
+    servizi = [servizio("example-web", priority=60), servizio("example-batch", priority=70)]
     avvia_main(tmp_path, ["emergency-stop", "--dry-run", "--simulate-iowait", "85"], services=servizi)
     fermati = []
     monkeypatch.setattr(module, "stop_service", lambda s: fermati.append(s["name"]) or True)
@@ -154,7 +154,7 @@ def test_stop_normale_ferma_un_servizio(module, avvia_main, servizio, tmp_path, 
     with caplog.at_level(logging.INFO, logger="emergency-stop"):
         module.main()
 
-    assert fermati == ["radarr"]
+    assert fermati == ["example-web"]
     assert "SUPER-STOP" not in caplog.text
 
 
@@ -176,7 +176,7 @@ def test_incidente_aperto_senza_servizi_fermati_viene_chiuso(
     Senza questa chiusura incident_start resterebbe valorizzato per sempre: la
     cattura dei log continuerebbe a ogni giro e il report non partirebbe mai.
     """
-    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("radarr")])
+    monkeypatch.setattr(module, "load_services", lambda directory: [servizio("example-web")])
     avvia_main(
         tmp_path,
         ["emergency-stop", "--dry-run", "--simulate-iowait", "5", "--simulate-load", "2"],
@@ -185,7 +185,7 @@ def test_incidente_aperto_senza_servizi_fermati_viene_chiuso(
             "incident_start": "2026-11-30T22:00:00",
             "stopped_services": [],
             "incident_services": [],
-            "failed_stops": ["radarr"],
+            "failed_stops": ["example-web"],
             "recovery_started_at": None,
         },
     )
