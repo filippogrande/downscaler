@@ -50,9 +50,9 @@ Il log resta comunque su `docker logs emergency-stop` (stdout).
 
 **Sintomo**: il giro viene saltato con un errore in log.
 
-- Da Glances 4.0 l'API e' `/api/4/`; `/api/3/` risponde `404`. `_read_glances_field()`
-  prova la 4 e poi la 3.
-- `iowait` e' in `/api/4/cpu`, non nel plugin `system`.
+- L'API Glances puo' essere `/api/5/` o `/api/4/`; `/api/3/` risponde `404`.
+  `_read_glances_field()` prova 5, 4 e 3.
+- `iowait` e' in `/api/<ver>/cpu`, non nel plugin `system`.
 - **Non usare `0.0` come valore mancante**: significherebbe "tutto ok" e impedirebbe
   lo stop proprio quando serve. Il codice salta il giro.
 - Con le metriche non leggibili la cattura dei log continua comunque (viene

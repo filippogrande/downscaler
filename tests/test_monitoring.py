@@ -40,11 +40,24 @@ def test_get_glances_metrics_simulazione(module):
     assert module.get_glances_metrics(config, sim_iowait=10, sim_load=2) == (10.0, 2.0)
 
 
+def test_get_glances_metrics_api_v5(module, monkeypatch, http_response):
+    """Glances recente espone /api/5/: va usata per prima."""
+    risposte = {"/api/5/cpu": {"iowait": 22.0}, "/api/5/load": {"min1": 6.8}}
+
+    def fake_get(url, timeout):
+        return http_response(risposte.get(url.replace("http://x", ""), {}))
+
+    monkeypatch.setattr(module.requests, "get", fake_get)
+
+    config = {"glances": {"url": "http://x"}}
+    assert module.get_glances_metrics(config) == (22.0, 6.8)
+
+
 def test_get_glances_metrics_api_v4(module, monkeypatch, http_response):
     risposte = {"/api/4/cpu": {"iowait": 12.5}, "/api/4/load": {"min1": 3.5}}
 
     def fake_get(url, timeout):
-        return http_response(risposte[url.replace("http://x", "")])
+        return http_response(risposte.get(url.replace("http://x", ""), {}))
 
     monkeypatch.setattr(module.requests, "get", fake_get)
 
@@ -55,14 +68,16 @@ def test_get_glances_metrics_api_v4(module, monkeypatch, http_response):
 def test_get_glances_metrics_fallback_api_v3(module, monkeypatch, http_response):
     """Se la v4 non espone il campo, il modulo prova la v3."""
     risposte = {
+        "/api/5/cpu": {},
         "/api/4/cpu": {},
         "/api/3/cpu": {"iowait": 7.0},
+        "/api/5/load": {},
         "/api/4/load": {"min1": 2.0},
         "/api/3/load": {"min1": 9.0},
     }
 
     def fake_get(url, timeout):
-        return http_response(risposte[url.replace("http://x", "")])
+        return http_response(risposte.get(url.replace("http://x", ""), {}))
 
     monkeypatch.setattr(module.requests, "get", fake_get)
 

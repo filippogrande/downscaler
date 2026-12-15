@@ -207,13 +207,14 @@ soltanto cosa toglierebbe.
 
 ## Metriche Glances
 
-Da Glances 4.0 l'API e' `/api/4/`: la vecchia `/api/3/` non esiste piu' (risponde
-`404 {"detail":"Not Found"}`) e il plugin `system` non espone piu' le metriche.
+L'API Glances puo' essere `/api/5/` o `/api/4/`; `/api/3/` risponde
+`404 {"detail":"Not Found"}`. Il plugin `system` non espone le metriche.
 
-- `iowait` -> `GET /api/4/cpu`, campo `iowait`
-- `load`   -> `GET /api/4/load`, campo `min1`
+- `iowait` -> `GET /api/<ver>/cpu`, campo `iowait`
+- `load`   -> `GET /api/<ver>/load`, campo `min1`
 
-`_read_glances_field()` prova la `/api/4` e, se il campo manca, la `/api/3`.
+`_read_glances_field()` prova nell'ordine `/api/5`, `/api/4`, `/api/3` e usa la
+prima che risponde con il campo.
 
 ## Deploy
 

@@ -58,8 +58,8 @@ def _glances_get(base_url: str, path: str) -> dict | None:
 
 
 def _read_glances_field(base_url: str, api_path: str, field: str) -> float | None:
-    """Legge un campo numerico dalla API Glances, provando /api/4 e poi /api/3."""
-    for api_version in ("4", "3"):
+    """Legge un campo numerico dalla API Glances, dalla versione piu' recente alla piu' vecchia."""
+    for api_version in ("5", "4", "3"):
         data = _glances_get(base_url, f"/api/{api_version}{api_path}")
         if data is None:
             continue
@@ -75,10 +75,11 @@ def get_glances_metrics(
 ) -> tuple[float | None, float | None]:
     """Legge iowait e load da Glances API. Ritorna (iowait, load), None se non leggibile.
 
-    Da Glances 4.0 l'API e' /api/4/ (la /api/3/ non esiste piu': risponde 404).
+    L'API Glances puo' essere /api/5/ (v5), /api/4/ (v4); la /api/3/ risponde 404:
+    si prova dalla versione piu' recente alla piu' vecchia.
     I campi non stanno in `system`:
-      - iowait -> /api/4/cpu  (campo "iowait")
-      - load   -> /api/4/load (campo "min1")
+      - iowait -> /api/<ver>/cpu  (campo "iowait")
+      - load   -> /api/<ver>/load (campo "min1")
 
     Se sim_iowait/sim_load sono forniti, li usa invece di Glances (simulazione).
     """
