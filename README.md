@@ -9,8 +9,8 @@ sui **soli** monitor elencati in `kuma_monitors` nel suo file di servizio, e la
 chiude quando il servizio torna su: gli altri servizi continuano a monitorare e
 a notificare. Dettagli in `docs/CONFIGURATION.md` (sezione `kuma`).
 
-- Stack: Python 3.12+, PyYAML, requests; container Alpine
-- Immagine: `filippogrande/downscaler:latest` (buildata da GitHub Actions)
+- Stack: Python (immagine `python:3.15-alpine`), PyYAML, requests
+- Immagine: `filippogrande/downscaler:latest` (buildata da Forgejo Actions)
 - Test: `pytest --tb=short -q`
 
 ## Avvio

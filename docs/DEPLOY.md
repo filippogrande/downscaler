@@ -20,8 +20,8 @@ chmod 600 .env
 # con "env file ... not found" e il downscaler non parte affatto.
 ```
 
-**Nessun build locale**: l'immagine la builda GitHub Actions a ogni merge su `main`
-(workflow *Docker Build & Push*) e il compose fa solo **pull** da Docker Hub.
+**Nessun build locale**: l'immagine la builda Forgejo Actions a ogni merge su `main`
+(`.forgejo/workflows/release.yml`, multi-arch) e il compose fa solo **pull** da Docker Hub.
 
 ### La cartella di deploy
 

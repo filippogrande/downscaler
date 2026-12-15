@@ -39,11 +39,17 @@
 - **Nessun segreto nel repo** — usa `.env.example` per i nomi delle variabili.
 - **Dipendenze pinnate** — Python: `>=` o `==` (no nomi nudi).
 
-## Dependabot
+## Dipendenze e CI (Forgejo + Renovate)
 
-- Ogni manifest (`requirements.txt`, `Dockerfile`, `docker-compose.yml`,
-  `.github/workflows/`) DEVE avere la sua voce in `.github/dependabot.yml`.
-- Quando aggiungi un manifest, aggiorna `dependabot.yml` NELLA STESSA PR.
+- Le dipendenze le aggiorna **Renovate** self-hosted, con configurazione
+  globale fuori dal repo (`autodiscover` su `Filippo/*`): niente file
+  `dependabot.yml` né `renovate.json` nel repo.
+- Le modifiche a un manifest (`requirements.txt`, `Dockerfile`,
+  `docker-compose.yml`, workflow) arrivano come PR `chore(deps): ...`; si
+  mergeano solo con la CI verde.
+- La CI gira su Forgejo Actions: workflow in `.forgejo/workflows/`
+  (`ci.yml` per le PR, `release.yml` su main, `audit.yml` manuale,
+  `mirror.yml` verso GitHub).
 
 ## Task tracking
 

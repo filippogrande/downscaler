@@ -1,7 +1,7 @@
 services:
   emergency-stop:
-    # SOLO pull da Docker Hub: l'immagine la builda GitHub Actions a ogni merge
-    # su main (workflow 'Docker Build & Push'). Nessun build locale.
+    # SOLO pull da Docker Hub: l'immagine la builda Forgejo Actions a ogni merge
+    # su main (.forgejo/workflows/release.yml). Nessun build locale.
     image: filippogrande/downscaler:latest
     container_name: emergency-stop
     # Gira ininterrotto (loop dentro entrypoint.sh).

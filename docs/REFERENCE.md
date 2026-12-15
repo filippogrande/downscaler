@@ -134,8 +134,8 @@ la riga e' sbagliata.
 | Cambiare unita' e timer systemd | `emergency-stop.service`, `emergency-stop.timer` |
 | Cambiare le soglie in produzione | `config.yaml` -> `monitor.*`, `recovery.*` |
 | Credenziali di Kuma in produzione | env del container -> `KUMA_USERNAME`, `KUMA_PASSWORD` |
-| Gestire le dipendenze | `.github/dependabot.yml` |
-| Cosa la CI esegue | `.github/workflows/ci.yml` |
+| Gestire le dipendenze | Renovate self-hosted (config globale, fuori dal repo) |
+| Cosa la CI esegue | `.forgejo/workflows/ci.yml`, `release.yml`, `audit.yml`, `mirror.yml` |
 
 ## Test
 

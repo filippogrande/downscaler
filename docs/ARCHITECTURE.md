@@ -217,8 +217,9 @@ Da Glances 4.0 l'API e' `/api/4/`: la vecchia `/api/3/` non esiste piu' (rispond
 
 ## Deploy
 
-- L'immagine la builda GitHub Actions a ogni merge su `main` (`docker-push.yml`);
-  il compose fa solo **pull** da Docker Hub. Nessun build locale.
+- L'immagine la builda Forgejo Actions a ogni merge su `main`
+  (`.forgejo/workflows/release.yml`); il compose fa solo **pull** da Docker Hub.
+  Nessun build locale.
 - `docker-compose.yml` ha valori letterali per cio' che non e' segreto: niente
   `${...}`, niente `build:`.
 - Le variabili che sono segreti (`KUMA_USERNAME`, `KUMA_PASSWORD`, ...) stanno
