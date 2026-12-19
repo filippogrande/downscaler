@@ -134,11 +134,19 @@ def health_check(
 
     Salta gli one-shot (batch da cron, non hanno un container residente)
     e quelli con can_restart: false.
+
+    `running_check` si chiama UNA volta per tutto il giro con i nomi di tutti
+    i candidati: una `docker ps` per servizio era il grosso del consumo CPU
+    del container (~35 processi docker CLI a ogni giro da 60s).
     """
     check = running_check or docker_ops.running_containers
     start = start_fn or docker_ops.start_service
-    for service in services.restartable_services(services_list, state):
-        if not check(service["service_names"]):
+    candidati = services.restartable_services(services_list, state)
+    if not candidati:
+        return
+    active = set(check([name for service in candidati for name in service["service_names"]]))
+    for service in candidati:
+        if not active.intersection(service["service_names"]):
             log.info(f"Health check: {service['name']} e' down, lo riavvio")
             start(service)
 
