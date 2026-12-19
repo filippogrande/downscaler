@@ -162,6 +162,29 @@ def test_health_check_non_riavvia_servizi_gia_attivi(module, monkeypatch):
     assert chiamate == []
 
 
+def test_health_check_una_sola_docker_ps_per_giro(module, monkeypatch):
+    """Un solo `docker ps` per tutti i candidati, non uno per servizio."""
+    chiamate_nomi = []
+    riavviati = []
+
+    def running_check(names):
+        chiamate_nomi.append(list(names))
+        return [name for name in names if name == "a-app-1"]
+
+    monkeypatch.setattr(module, "running_containers", running_check)
+    monkeypatch.setattr(module, "start_service", lambda s: riavviati.append(s["name"]) or True)
+    servizi = [
+        {"name": "a", "one_shot": False, "can_restart": True, "service_names": ["a-app-1"]},
+        {"name": "b", "one_shot": False, "can_restart": True, "service_names": ["b-app-1"]},
+        {"name": "c", "one_shot": False, "can_restart": True, "service_names": ["c-app-1", "c-db-1"]},
+    ]
+
+    module.health_check(servizi, {"stopped_services": []})
+
+    assert chiamate_nomi == [["a-app-1", "b-app-1", "c-app-1", "c-db-1"]]
+    assert riavviati == ["b", "c"]
+
+
 def test_finestra_pre_incidente_si_cattura_una_volta_sola(module):
     """La finestra pre-incidente si cattura dopo il PRIMO stop, non a ogni giro."""
     snapshot = []
