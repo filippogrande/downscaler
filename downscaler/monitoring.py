@@ -51,7 +51,13 @@ def _glances_get(base_url: str, path: str) -> dict | None:
         resp.raise_for_status()
         return resp.json()
     except requests.HTTPError as e:
-        log.warning(f"Glances risponde {e.response.status_code} su {path}")
+        status = e.response.status_code if e.response is not None else None
+        if status == 404:
+            # Sonda di versione API (es. /api/5 su Glances 4): il fallback
+            # successivo e' il percorso atteso, non un warning.
+            log.debug(f"Glances risponde 404 su {path} (provo la versione API precedente)")
+        else:
+            log.warning(f"Glances risponde {status} su {path}")
     except config_mod.NETWORK_ERRORS as e:
         log.warning(f"Glances non raggiungibile su {path}: {e}")
     return None

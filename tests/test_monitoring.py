@@ -65,6 +65,28 @@ def test_get_glances_metrics_api_v4(module, monkeypatch, http_response):
     assert module.get_glances_metrics(config) == (12.5, 3.5)
 
 
+def test_get_glances_metrics_api_v4_su_v5_404_non_logga_warning(module, monkeypatch, http_response, caplog):
+    """Glances 4 risponde 404 su /api/5: il fallback su /api/4 non deve loggare warning."""
+    import requests
+
+    risposte = {"/api/4/cpu": {"iowait": 12.5}, "/api/4/load": {"min1": 3.5}}
+
+    def fake_get(url, timeout):
+        path = url.replace("http://x", "")
+        if path.startswith("/api/5/"):
+            resp = requests.Response()
+            resp.status_code = 404
+            resp.url = url
+            raise requests.HTTPError(response=resp)
+        return http_response(risposte[path])
+
+    monkeypatch.setattr(module.requests, "get", fake_get)
+    config = {"glances": {"url": "http://x"}}
+    with caplog.at_level("WARNING", logger="emergency-stop"):
+        assert module.get_glances_metrics(config) == (12.5, 3.5)
+    assert "Glances risponde 404" not in caplog.text
+
+
 def test_get_glances_metrics_fallback_api_v3(module, monkeypatch, http_response):
     """Se la v4 non espone il campo, il modulo prova la v3."""
     risposte = {
