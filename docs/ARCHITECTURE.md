@@ -214,7 +214,9 @@ L'API Glances puo' essere `/api/5/` o `/api/4/`; `/api/3/` risponde
 - `load`   -> `GET /api/<ver>/load`, campo `min1`
 
 `_read_glances_field()` prova nell'ordine `/api/5`, `/api/4`, `/api/3` e usa la
-prima che risponde con il campo.
+prima che risponde con il campo. Il `404` di una versione non supportata (es.
+`/api/5` su Glances 4) e' l'esito atteso della sonda di fallback e finisce a
+`DEBUG`, non come `WARNING`; gli altri errori HTTP restano `WARNING`.
 
 ## Deploy
 
